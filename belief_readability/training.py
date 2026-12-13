@@ -21,10 +21,31 @@ import torch
 from torch.nn import functional
 from transformer_lens import HookedTransformer, HookedTransformerConfig
 
-from belief_readability.settings import BATCH_SIZE, LEARNING_RATE, NUMBER_OF_HEADS, NUMBER_OF_LAYERS, SEED
+from belief_readability.settings import (
+    BATCH_SIZE,
+    LEARNING_RATE,
+    NUMBER_OF_HEADS,
+    NUMBER_OF_LAYERS,
+    SEED,
+    WEIGHT_DECAY,
+)
 
 EVALUATION_CHUNK = 512
 LOSS_INTERVAL = 100  # every how many steps the training loss is written to metrics.jsonl
+
+DEFAULT_INITIALISATION = "default"  # TransformerLens's
+GPT2_INITIALISATION = "gpt2"
+GPT2_STANDARD_DEVIATION = 0.02
+
+
+@dataclass(frozen=True)
+class Optimisation:
+    """The settings that the control runs change, one at a time. The defaults are those of every other model.
+    batch_size and seed also decide which sequences a batch holds, so the experiment's `batch` function uses them."""
+    weight_decay: float = WEIGHT_DECAY
+    batch_size: int = BATCH_SIZE
+    initialisation: str = DEFAULT_INITIALISATION
+    seed: int = SEED  # of the model's initialisation and of the training batches
 
 
 @dataclass(frozen=True)
@@ -49,6 +70,7 @@ class TrainingTask:
     evaluation_inputs: np.ndarray
     evaluation_exact: np.ndarray
     description: dict  # further settings of the run, for config.json
+    optimisation: Optimisation = Optimisation()
 
 
 def log_spaced_steps(last_step: int, count: int) -> list[int]:
@@ -99,13 +121,33 @@ def transformer_config(width: int, context_length: int, vocabulary_size: int, ro
     return config
 
 
-def new_model(model_config: dict, device: str) -> HookedTransformer:
-    torch.manual_seed(SEED)
-    return HookedTransformer(HookedTransformerConfig(**model_config, device=device))
+def initialise_like_gpt2(model: HookedTransformer, seed: int) -> None:
+    """Draw all weight matrices again, normal with standard deviation 0.02. The two matrices of a block that write into
+    the residual stream (attention output W_O, MLP output W_out) get 0.02 / √(2 × number of layers), because 2 × number
+    of layers such outputs add up in it. E.g. 4 layers -> 0.02 / √8 = 0.0071. Biases stay 0, LayerNorm weights 1."""
+    random_generator = torch.Generator().manual_seed(seed)
+    residual_stream_writers = 2 * model.cfg.n_layers
+    for name, parameter in model.named_parameters():
+        matrix_name = name.split(".")[-1]
+        if not matrix_name.startswith("W_"):
+            continue
+        standard_deviation = GPT2_STANDARD_DEVIATION
+        if matrix_name in ["W_O", "W_out"]:
+            standard_deviation /= residual_stream_writers ** 0.5
+        standard_normal = torch.randn(parameter.shape, generator=random_generator)
+        parameter.data.copy_(standard_deviation * standard_normal)
 
 
-def new_optimizer(model: HookedTransformer) -> torch.optim.AdamW:
-    return torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE)
+def new_model(model_config: dict, device: str, optimisation: Optimisation = Optimisation()) -> HookedTransformer:
+    torch.manual_seed(optimisation.seed)
+    model = HookedTransformer(HookedTransformerConfig(**{**model_config, "seed": optimisation.seed}, device=device))
+    if optimisation.initialisation == GPT2_INITIALISATION:
+        initialise_like_gpt2(model, optimisation.seed)
+    return model
+
+
+def new_optimizer(model: HookedTransformer, optimisation: Optimisation = Optimisation()) -> torch.optim.AdamW:
+    return torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, weight_decay=optimisation.weight_decay)
 
 
 def excess_loss(model: Callable[[torch.Tensor], torch.Tensor], inputs: np.ndarray, exact: np.ndarray,
@@ -158,13 +200,13 @@ def train(task: TrainingTask, device: str) -> None:
     """Train the task's model from scratch. Refuses to write into a run folder that already exists."""
     schedule = task.schedule
     run_directory = task.run_directory
-    model = new_model(task.model_config, device)
-    optimizer = new_optimizer(model)
+    model = new_model(task.model_config, device, task.optimisation)
+    optimizer = new_optimizer(model, task.optimisation)
     (run_directory / "snapshots").mkdir(parents=True, exist_ok=False)
     (run_directory / "checkpoints").mkdir()
-    config = {**task.description, "seed": SEED, "batch_size": BATCH_SIZE, "learning_rate": LEARNING_RATE,
-              "optimizer": "AdamW", "optimizer_defaults": optimizer.defaults, "model": task.model_config,
-              "schedule": vars(schedule)}
+    config = {**task.description, **vars(task.optimisation), "learning_rate": LEARNING_RATE, "optimizer": "AdamW",
+              "optimizer_defaults": optimizer.defaults,
+              "model": {**task.model_config, "seed": task.optimisation.seed}, "schedule": vars(schedule)}
     (run_directory / "config.json").write_text(json.dumps(config, indent=2, default=str))
     start_time = time.perf_counter()
     reason = f"reached {schedule.steps} steps"
