@@ -19,7 +19,7 @@ from paper_style import TEXT_WIDTH_IN, apply_style, save
 
 RESULTS = Path(__file__).parents[1] / "results/geometric_null"
 READOUT = "per-position-from-position-3"
-STRENGTHS = ["0", "0.03", "0.05", "0.1"]
+STRENGTHS = ["0", "0.03", "0.05", "0.1", "0.5"]
 TITLE_OF_MODEL = {
     "trained": "Trained\nmodel",
     "covariance": "Null, covariance\nrule",
@@ -32,22 +32,29 @@ SUFFIX_OF_INJECTION = {"logs": "", "probabilities": "-probabilities-every-block"
 
 
 def grid_of(model_name, strength):
+    """The mean grid; NaN everywhere (drawn white) if this model has not been read yet."""
     path = RESULTS / READOUT / f"{model_name}-lambda-{strength}.json"
+    if not path.exists():
+        return np.full((3, 3), np.nan)
     return np.array(json.loads(path.read_text())["mean"])
 
 
 def draw(injection):
-    figure, axes = plt.subplots(len(STRENGTHS), len(TITLE_OF_MODEL), figsize=(TEXT_WIDTH_IN, 5.9))
-    figure.subplots_adjust(left=0.17, right=0.88, top=0.92, bottom=0.08, wspace=0.12, hspace=0.12)
+    figure, axes = plt.subplots(len(STRENGTHS), len(TITLE_OF_MODEL), figsize=(TEXT_WIDTH_IN, 7.3))
+    figure.subplots_adjust(left=0.17, right=0.88, top=0.935, bottom=0.065, wspace=0.12, hspace=0.12)
     for row, strength in enumerate(STRENGTHS):
         for column, (model_name, title) in enumerate(TITLE_OF_MODEL.items()):
             ax = axes[row, column]
             suffix = "" if model_name == "trained" else SUFFIX_OF_INJECTION[injection]
             grid = grid_of(model_name + suffix, strength)
             image = ax.imshow(grid, cmap=VIRIDIS, vmin=0, vmax=1)
+            if np.isnan(grid).all():
+                ax.text(1, 1, "not read yet", ha="center", va="center", fontsize=9, color="#777777")
             for speaks_next in range(3):
                 for read in range(3):
                     value = round(grid[speaks_next, read], 2) + 0.0  # + 0.0 turns -0.0 into 0.0
+                    if np.isnan(value):
+                        continue
                     ax.text(read, speaks_next, f"{value:.2f}", ha="center", va="center", fontsize=9,
                             color=cell_text_colour(value))
             ax.set_xticks([])
