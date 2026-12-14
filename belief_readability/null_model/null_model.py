@@ -14,6 +14,9 @@ position m and keep the rest of the history. alpha[m, n] is proportional to the 
 probabilities at n and their logarithms when the hidden token takes each letter of its generator with its exact posterior
 probability.
 
+Two simpler rules, also Artemy's, can be used instead: attention that decays geometrically with the distance
+(geometric_attention), and no attention at all (own_position_attention).
+
 Everything else (embeddings, LayerNorms, MLPs, biases) keeps its random network initialisation.
 
 E.g. three generators in the fixed order (λ = 0): before generator 1 only its own earlier tokens can change the
@@ -46,10 +49,10 @@ NextTokenFunction = Callable[[np.ndarray], np.ndarray]
 AlternativePrediction = Callable[[np.ndarray, int, np.ndarray], np.ndarray]
 
 
-def centred_log_prediction(probabilities: np.ndarray) -> np.ndarray:
-    """q = log(max(p, 1e-6)) minus its mean over the vocabulary (the last axis).
-    E.g. p = (1, 0) -> logs (0, -13.8), mean -6.9 -> q = (6.9, -6.9)."""
-    logs = np.log(np.maximum(probabilities, PROBABILITY_FLOOR))
+def centred_log_prediction(probabilities: np.ndarray, probability_floor: float = PROBABILITY_FLOOR) -> np.ndarray:
+    """q = log(max(p, probability_floor)) minus its mean over the vocabulary (the last axis).
+    E.g. p = (1, 0), floor 1e-6 -> logs (0, -13.8), mean -6.9 -> q = (6.9, -6.9)."""
+    logs = np.log(np.maximum(probabilities, probability_floor))
     return logs - logs.mean(axis=-1, keepdims=True)
 
 
@@ -71,6 +74,23 @@ def normalised_columns(weights: np.ndarray) -> np.ndarray:
     sums = weights.sum(axis=0, keepdims=True)
     safe_sums = np.where(sums > 0, sums, 1.0)
     return weights / safe_sums
+
+
+def geometric_attention(number_of_positions: int, base: float = 0.5) -> np.ndarray:
+    """alpha[m, n] proportional to base^(n - m) for m <= n, every column divided by its sum. The same for every process;
+    the first input token gets weight like any other.
+    E.g. base 1/2, 3 positions -> the last column is (1/4, 1/2, 1) / 1.75 = (0.14, 0.29, 0.57)."""
+    key_positions = np.arange(number_of_positions)[:, None]
+    query_positions = np.arange(number_of_positions)[None, :]
+    distances = query_positions - key_positions
+    is_visible = distances >= 0
+    weights = np.where(is_visible, base ** np.maximum(distances, 0), 0.0)
+    return normalised_columns(weights)
+
+
+def own_position_attention(number_of_positions: int) -> np.ndarray:
+    """alpha[n, n] = 1 and 0 elsewhere: no position sees another one."""
+    return np.eye(number_of_positions)
 
 
 def log_prefix_probabilities(inputs: np.ndarray, next_token: np.ndarray) -> np.ndarray:
@@ -167,21 +187,27 @@ def random_network(model_config: dict, seed: int, device: str) -> Transformer:
 class NullModel:
     """The null model of one process: alpha and the size of the injection, both computed from sampled histories.
 
-    histories, next_token_of and alternatives as covariance_attention takes them. E.g.
+    histories, next_token_of and alternatives as covariance_attention takes them. attention [key, query]: used instead
+    of the covariance rule (None: the covariance rule). probability_floor: the lowest probability in the injected
+    prediction; the covariance rule always uses PROBABILITY_FLOOR. E.g.
         null_model = NullModel(histories, next_token_of, alternatives)
         network = random_network(model_config, seed, device)
         fixed = null_model.fixed_attention(network, seed, null_model.predictions(inputs), device)
         activations(network, inputs, positions, device, fixed)"""
 
     def __init__(self, histories: np.ndarray, next_token_of: NextTokenFunction, alternatives: np.ndarray,
-                 after_change: AlternativePrediction | None = None):
+                 after_change: AlternativePrediction | None = None, attention: np.ndarray | None = None,
+                 probability_floor: float = PROBABILITY_FLOOR):
         self.next_token_of = next_token_of
-        self.attention = covariance_attention(histories, next_token_of, alternatives, after_change)  # [key, query]
+        self.probability_floor = probability_floor
+        if attention is None:
+            attention = covariance_attention(histories, next_token_of, alternatives, after_change)
+        self.attention = attention  # [key, query]
         self.history_predictions = self.predictions(histories)
 
     def predictions(self, inputs: np.ndarray) -> np.ndarray:
         """q [sequence, position, vocabulary] of model inputs [sequence, position]."""
-        return centred_log_prediction(self.next_token_of(inputs))
+        return centred_log_prediction(self.next_token_of(inputs), self.probability_floor)
 
     def fixed_attention(self, network: Transformer, seed: int, predictions: np.ndarray, device: str) -> FixedAttention:
         """Keep the predictions on the CPU until each batch of sequences is read."""

@@ -7,7 +7,9 @@ from belief_readability import probes
 from belief_readability.null_model.null_model import (
     alternatives_by_generator,
     centred_log_prediction,
+    geometric_attention,
     injection_matrices,
+    own_position_attention,
     random_network,
 )
 
@@ -16,6 +18,17 @@ def test_small_helpers():
     alternatives = alternatives_by_generator([[0, 1, 2], [3, 4, 5]], 7)
     assert alternatives[1].tolist() == [2, 0] and alternatives[6].tolist() == [-1, -1]
     np.testing.assert_allclose(centred_log_prediction(np.array([1.0, 0.0])), [6.907755, -6.907755], atol=1e-6)
+    lower_floor = centred_log_prediction(np.array([1.0, 0.0]), probability_floor=1e-10)
+    np.testing.assert_allclose(lower_floor, [11.512925, -11.512925], atol=1e-6)
+
+
+def test_fixed_attention_rules():
+    alpha = geometric_attention(4, base=1 / 3)
+    np.testing.assert_allclose(alpha[:, 2], np.array([1, 3, 9, 0]) / 13)
+    np.testing.assert_allclose(alpha[:, 0], [1, 0, 0, 0])
+    np.testing.assert_allclose(alpha.sum(axis=0), np.ones(4))
+    np.testing.assert_allclose(geometric_attention(3)[:, 2], np.array([1, 2, 4]) / 7)
+    assert own_position_attention(3).tolist() == [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
 
 
 def test_fixed_attention_and_injection_across_batches(monkeypatch):

@@ -33,6 +33,7 @@ import numpy as np
 from belief_readability.null_model.null_model import (
     HISTORIES,
     HISTORY_SEED,
+    PROBABILITY_FLOOR,
     SEEDS,
     NullModel,
     alternatives_by_generator,
@@ -181,9 +182,10 @@ def task_of(schedule_name: str, condition: Condition) -> TrainingTask:
 
 class ReadoutData:
     """The readout sequences of a condition: its model inputs {λ the model is told: inputs}, the positions of every
-    class, and every generator's belief there, beliefs[position class][generator] [sequence, position, state]."""
+    class, and every generator's belief there, beliefs[position class][generator] [sequence, position, state].
+    Positions before first_position are left out (None: the first FIRST_READOUT_ROUND rounds are)."""
 
-    def __init__(self, condition: Condition):
+    def __init__(self, condition: Condition, first_position: int | None = None):
         self.number_of_generators = condition.number_of_generators
         tokens = fixed_order_sequences(self.number_of_generators, READOUT_SEQUENCES, READOUT_SEED)
         self.inputs = {}
@@ -193,8 +195,12 @@ class ReadoutData:
         self.positions = []
         self.beliefs = []
         for position_class in range(self.number_of_generators):
-            positions = positions_before(position_class, self.number_of_generators, FIRST_READOUT_ROUND,
-                                         condition.sequence_length)
+            if first_position is None:
+                positions = positions_before(position_class, self.number_of_generators, FIRST_READOUT_ROUND,
+                                             condition.sequence_length)
+            else:
+                positions = positions_before(position_class, self.number_of_generators, 0, condition.sequence_length)
+                positions = positions[positions >= first_position]
             beliefs = []
             for generator in range(self.number_of_generators):
                 seen = bits_seen(positions, generator, self.number_of_generators)
@@ -265,8 +271,10 @@ def read_snapshots(schedule_name: str, condition: Condition, last_only: bool) ->
         print(f"{condition.name}: step {step} read", flush=True)
 
 
-def null_model_of(condition: Condition) -> NullModel:
-    """From histories in the fixed order. Every token's alternative is the other bit of its generator."""
+def null_model_of(condition: Condition, attention: np.ndarray | None = None,
+                  probability_floor: float = PROBABILITY_FLOOR) -> NullModel:
+    """From histories in the fixed order. Every token's alternative is the other bit of its generator. attention and
+    probability_floor: see NullModel."""
     def next_token_of(inputs: np.ndarray) -> np.ndarray:
         return exact_next_token_of_inputs(condition, inputs)
 
@@ -274,7 +282,8 @@ def null_model_of(condition: Condition) -> NullModel:
     histories = model_inputs(condition, tokens, np.full(HISTORIES, condition.strength))
     letters = [[2 * generator, 2 * generator + 1] for generator in range(condition.number_of_generators)]
     alternatives = alternatives_by_generator(letters, condition.vocabulary_size)
-    return NullModel(histories, next_token_of, alternatives, after_change=fixed_order_alternatives(condition, tokens))
+    return NullModel(histories, next_token_of, alternatives, fixed_order_alternatives(condition, tokens), attention,
+                     probability_floor)
 
 
 def read_null_model() -> None:
