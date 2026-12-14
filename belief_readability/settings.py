@@ -19,4 +19,3 @@ EVALUATION_SEED = 12345
 
 NUMBER_OF_LAYERS = 4
 NUMBER_OF_HEADS = 4
-FINAL_RESIDUAL_STREAM = f"blocks.{NUMBER_OF_LAYERS - 1}.hook_resid_post"  # after the last block, before the LayerNorm

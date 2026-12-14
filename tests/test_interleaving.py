@@ -208,12 +208,12 @@ def test_readout_reuses_each_batch_and_matches_separate_probes(monkeypatch):
     model = training.new_model(condition.model_config, "cpu").eval()
     data = interleaving.ReadoutData(condition)
     names = [interleaving.SHARED_PROBE, interleaving.PER_POSITION_PROBE]
-    with patch.object(model, "run_with_cache", wraps=model.run_with_cache) as forward:
+    with patch.object(model, "residual", wraps=model.residual) as forward:
         rows = interleaving.readout_rows(model, data, names, "cpu")
         assert forward.call_count == 4 * len(data.inputs)  # three full chunks and a partial chunk per announcement
     expected = []
     for inputs in data.inputs.values():
-        features = [probes.activations(model, inputs, interleaving.FINAL_RESIDUAL_STREAM, positions, "cpu")
+        features = [probes.activations(model, inputs, positions, "cpu")
                     for positions in data.positions]
         for x, beliefs in zip(features, data.beliefs):
             targets = {str(g): belief for g, belief in enumerate(beliefs)}

@@ -55,7 +55,6 @@ from belief_readability.settings import (
     BATCH_SIZE,
     EVALUATION_SEED,
     EVALUATION_SEQUENCES,
-    FINAL_RESIDUAL_STREAM,
     RESULTS_DIRECTORY,
     RUNS_DIRECTORY,
     SEED,
@@ -63,6 +62,7 @@ from belief_readability.settings import (
 from belief_readability.training import (
     Schedule,
     TrainingTask,
+    add_fast_option,
     choose_device,
     every,
     final_step_of,
@@ -187,7 +187,7 @@ def readout_of(condition: Condition, device: str) -> dict:
     results = {}
     for name, step in [("untrained", 0), ("trained", final_step_of(condition.run_directory))]:
         model = load_model(condition.model_config, condition.run_directory / "checkpoints", step, device)
-        residual_stream = activations(model, data.inputs, FINAL_RESIDUAL_STREAM, READOUT_POSITIONS, device)
+        residual_stream = activations(model, data.inputs, READOUT_POSITIONS, device)
         results[name] = data.scores_of(residual_stream)
     if data.belief is not None:
         centred_log_belief = data.log_belief - data.log_belief.mean(axis=-1, keepdims=True)
@@ -227,8 +227,8 @@ def read_null_model() -> None:
         results[str(number_of_dice)] = []
         for seed in SEEDS:
             network = random_network(Condition(number_of_dice).model_config, seed, device)
-            hooks = null_model.hooks(network, seed, predictions, device)
-            residual_stream = activations(network, data.inputs, FINAL_RESIDUAL_STREAM, READOUT_POSITIONS, device, hooks)
+            fixed = null_model.fixed_attention(network, seed, predictions, device)
+            residual_stream = activations(network, data.inputs, READOUT_POSITIONS, device, fixed)
             scores = data.scores_of(residual_stream)
             results[str(number_of_dice)].append(scores)
             print(f"null model, K = {number_of_dice}, seed {seed}: {scores}", flush=True)
@@ -242,7 +242,9 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="print every condition")
     commands.add_parser("null-model")
-    commands.add_parser("train").add_argument("condition")
+    training_parser = commands.add_parser("train")
+    add_fast_option(training_parser)
+    training_parser.add_argument("condition")
     readout_parser = commands.add_parser("readout")
     readout_parser.add_argument("condition", nargs="?")
     readout_parser.add_argument("--all", action="store_true", help="every condition")
@@ -252,7 +254,7 @@ def main() -> None:
     elif arguments.command == "null-model":
         read_null_model()
     elif arguments.command == "train":
-        train(task_of(condition_named(arguments.condition)), choose_device())
+        train(task_of(condition_named(arguments.condition)), choose_device(), fast=arguments.fast)
     elif arguments.all:
         read_models(all_conditions())
     elif arguments.condition is not None:

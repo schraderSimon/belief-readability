@@ -19,8 +19,8 @@ import json
 import matplotlib.pyplot as plt
 import numpy as np
 
-from belief_readability.probes import activations, least_squares_probe_r_squared, shared_probe_r_squared
-from belief_readability.settings import FINAL_RESIDUAL_STREAM, RESULTS_DIRECTORY
+from belief_readability.probes import FixedAttention, activations, least_squares_probe_r_squared, shared_probe_r_squared
+from belief_readability.settings import RESULTS_DIRECTORY
 from belief_readability.training import choose_device, excess_losses_of, final_step_of, load_model
 from experiments import dice, interleaving
 from experiments.learned_attention.network import COVARIANCE_RULE, LEARNED, RULES, one_head_network
@@ -122,8 +122,8 @@ def report_of(process: str, device: str) -> dict:
     null_model = process_named(process).null_model
     data = ReadoutData(process)
 
-    def features_of(model, hooks_of_sequences=None) -> np.ndarray:
-        return activations(model, data.inputs, FINAL_RESIDUAL_STREAM, data.positions, device, hooks_of_sequences)
+    def features_of(model, fixed=None) -> np.ndarray:
+        return activations(model, data.inputs, data.positions, device, fixed)
 
     final_step = final_step_of(task.run_directory)
     trained_model = load_model(task.model_config, task.run_directory / "checkpoints", final_step, device)
@@ -134,12 +134,11 @@ def report_of(process: str, device: str) -> dict:
     for seed in SEEDS:
         network = one_head_network(task.model_config["n_ctx"], task.model_config["d_vocab"], seed, device)
         readouts.setdefault("untrained", []).append(data.scores(features_of(network)))
-        null_model_features = features_of(network, null_model.hooks(network, seed, predictions, device))
+        null_model_features = features_of(network, null_model.fixed_attention(network, seed, predictions, device))
         readouts.setdefault("null model", []).append(data.scores(null_model_features))
         for rule in RULES:
             fixed_attention = load_trained(process, rule, seed, device)
-            hooks = fixed_attention.attention_hooks()
-            features = features_of(fixed_attention.transformer, lambda sequences: hooks)
+            features = features_of(fixed_attention.transformer, FixedAttention(fixed_attention.alpha()))
             readouts.setdefault(rule, []).append(data.scores(features))
             losses.setdefault(rule, []).append(json.loads(path_of(process, rule, seed).read_text())["excess_loss"])
     weights = {}

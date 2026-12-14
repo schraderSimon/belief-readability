@@ -10,6 +10,7 @@ Written into the run's folder:
     FINISHED                  the last step and why training ended there
 """
 
+import argparse
 import json
 import time
 from collections.abc import Callable
@@ -19,9 +20,9 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch.nn import functional
-from transformer_lens import HookedTransformer, HookedTransformerConfig
 
 from belief_readability.settings import BATCH_SIZE, LEARNING_RATE, NUMBER_OF_HEADS, NUMBER_OF_LAYERS, SEED
+from belief_readability.transformer import Config, Transformer
 
 EVALUATION_CHUNK = 512
 LOSS_INTERVAL = 100  # every how many steps the training loss is written to metrics.jsonl
@@ -71,6 +72,11 @@ def learning_rate_at(step: int, schedule: Schedule) -> float:
     return LEARNING_RATE * steps_left_including_this_one / schedule.cooldown_steps
 
 
+def add_fast_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--fast", action=argparse.BooleanOptionalAction, default=True,
+                        help="compile training and use fused AdamW (default: enabled)")
+
+
 def choose_device() -> str:
     if torch.cuda.is_available():
         return "cuda"
@@ -80,7 +86,7 @@ def choose_device() -> str:
 
 
 def transformer_config(width: int, context_length: int, vocabulary_size: int, rotary_positions: bool) -> dict:
-    """The TransformerLens configuration of every trained model, initialised by TransformerLens's defaults.
+    """Architecture and initialisation shared by the trained models.
     E.g. width 128 -> 4 layers, 4 heads of width 32, MLP width 512."""
     config = {
         "d_model": width,
@@ -99,57 +105,12 @@ def transformer_config(width: int, context_length: int, vocabulary_size: int, ro
     return config
 
 
-def new_model(model_config: dict, device: str) -> HookedTransformer:
-    torch.manual_seed(SEED)
-    return HookedTransformer(HookedTransformerConfig(**model_config, device=device))
+def new_model(model_config: dict, device: str) -> Transformer:
+    return Transformer(Config(**model_config)).to(device)
 
 
-def new_optimizer(model: HookedTransformer, *, fast: bool = False) -> torch.optim.AdamW:
+def new_optimizer(model: Transformer, *, fast: bool = True) -> torch.optim.AdamW:
     return torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, fused=True if fast else None)
-
-
-def fast_logits(model: HookedTransformer, inputs: torch.Tensor) -> torch.Tensor:
-    """Hook-free forward for the causal pre-LN ReLU models built by transformer_config.
-
-    Use the original TransformerLens parameters and rotary buffers so the optimizer, evaluation and checkpoint
-    code all operate on one model. Only the training forward is compiled.
-    """
-    cfg = model.cfg
-    if (cfg.normalization_type != "LN" or cfg.act_fn != "relu" or cfg.attention_dir != "causal"
-            or cfg.positional_embedding_type not in ("standard", "rotary")
-            or (cfg.positional_embedding_type == "rotary" and (cfg.rotary_adjacent_pairs or cfg.rotary_dim != cfg.d_head))):
-        raise ValueError("Fast training requires the interleaving model's pre-LN, ReLU and positional conventions")
-    length = inputs.shape[1]
-    residual = functional.embedding(inputs, model.embed.W_E)
-    if cfg.positional_embedding_type == "standard":
-        residual = residual + model.pos_embed.W_pos[:length]
-
-    def normalize(x, layer):
-        return functional.layer_norm(x, (cfg.d_model,), layer.w, layer.b, cfg.eps)
-
-    for block in model.blocks:
-        attention = block.attn
-        x = normalize(residual, block.ln1)
-        # TransformerLens indexes Q, K, V by [head, input feature, head feature].
-        weights = torch.cat((attention.W_Q, attention.W_K, attention.W_V)).transpose(0, 1).flatten(1)
-        biases = torch.cat((attention.b_Q, attention.b_K, attention.b_V)).flatten()
-        qkv = functional.linear(x, weights.T, biases)
-        q, k, v = qkv.view(*x.shape[:2], 3, cfg.n_heads, cfg.d_head).transpose(1, 3).unbind(2)
-        if cfg.positional_embedding_type == "rotary":
-            cos = attention.rotary_cos[:length]
-            sin = attention.rotary_sin[:length]
-            q1, q2 = q.chunk(2, dim=-1)
-            k1, k2 = k.chunk(2, dim=-1)
-            q = q * cos + torch.cat((-q2, q1), dim=-1) * sin
-            k = k * cos + torch.cat((-k2, k1), dim=-1) * sin
-        z = functional.scaled_dot_product_attention(q, k, v, is_causal=True)
-        output = functional.linear(z.transpose(1, 2).flatten(2), attention.W_O.flatten(0, 1).T, attention.b_O)
-        residual = residual + output
-        x = normalize(residual, block.ln2)
-        mlp = block.mlp
-        hidden = functional.relu(functional.linear(x, mlp.W_in.T, mlp.b_in))
-        residual = residual + functional.linear(hidden, mlp.W_out.T, mlp.b_out)
-    return functional.linear(normalize(residual, model.ln_final), model.unembed.W_U.T, model.unembed.b_U)
 
 
 def excess_loss(model: Callable[[torch.Tensor], torch.Tensor], inputs: np.ndarray, exact: np.ndarray,
@@ -189,27 +150,28 @@ def training_step(model: Callable[[torch.Tensor], torch.Tensor], optimizer: torc
     return update_weights(model, optimizer, learning_rate_at(step, task.schedule), task.batch(step), device)
 
 
-def save_snapshot(run_directory: Path, step: int, model: HookedTransformer) -> None:
+def save_snapshot(run_directory: Path, step: int, model: Transformer) -> None:
     half_precision = {name: tensor.detach().to(torch.float16).cpu() for name, tensor in model.state_dict().items()}
     torch.save({"step": step, "model": half_precision}, run_directory / "snapshots" / f"step_{step:06d}.pt")
 
 
-def save_checkpoint(run_directory: Path, step: int, model: HookedTransformer) -> None:
+def save_checkpoint(run_directory: Path, step: int, model: Transformer) -> None:
     torch.save({"step": step, "model": model.state_dict()}, run_directory / "checkpoints" / f"step_{step:06d}.pt")
 
 
-def train(task: TrainingTask, device: str, *, fast: bool = False) -> None:
+def train(task: TrainingTask, device: str, *, fast: bool = True) -> None:
     """Train the task's model from scratch. Refuses to write into a run folder that already exists."""
     schedule = task.schedule
     run_directory = task.run_directory
     model = new_model(task.model_config, device)
     optimizer = new_optimizer(model, fast=fast)
-    forward = torch.compile(lambda inputs: fast_logits(model, inputs), fullgraph=True) if fast else model
+    forward = torch.compile(model, fullgraph=True) if fast else model
     (run_directory / "snapshots").mkdir(parents=True, exist_ok=False)
     (run_directory / "checkpoints").mkdir()
-    config = {**task.description, "seed": SEED, "batch_size": BATCH_SIZE, "learning_rate": LEARNING_RATE,
+    config = {**task.description, "seed": model.cfg.seed, "batch_size": BATCH_SIZE, "learning_rate": LEARNING_RATE,
               "optimizer": "AdamW", "optimizer_defaults": optimizer.defaults, "model": task.model_config,
-              "schedule": vars(schedule), "fast": fast}
+              "schedule": vars(schedule), "fast": fast, "torch": str(torch.__version__), "device": device,
+              "precision": str(model.cfg.dtype)}
     (run_directory / "config.json").write_text(json.dumps(config, indent=2, default=str))
     start_time = time.perf_counter()
     reason = f"reached {schedule.steps} steps"
@@ -255,12 +217,12 @@ def saved_step_of(path: Path) -> int:
     return int(path.stem.removeprefix("step_"))
 
 
-def load_model(model_config: dict, saved_models: Path, step: int, device: str) -> HookedTransformer:
+def load_model(model_config: dict, saved_models: Path, step: int, device: str) -> Transformer:
     """The model saved at `step` in the folder saved_models (a run's snapshots or checkpoints), in float32."""
     matching = [path for path in saved_models.glob("step_*.pt") if saved_step_of(path) == step]
     if len(matching) != 1:
         raise FileNotFoundError(f"{len(matching)} saved models of step {step} in {saved_models}")
     saved = torch.load(matching[0], map_location=device)
-    model = HookedTransformer(HookedTransformerConfig(**model_config, device=device))
-    model.load_state_dict({name: tensor.float() for name, tensor in saved["model"].items()})
+    model = new_model(model_config, device)
+    model.load_state_dict(saved["model"])
     return model.eval()

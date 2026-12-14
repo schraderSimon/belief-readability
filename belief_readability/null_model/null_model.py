@@ -14,7 +14,7 @@ position m and keep the rest of the history. alpha[m, n] is proportional to the 
 probabilities at n and their logarithms when the hidden token takes each letter of its generator with its exact posterior
 probability.
 
-Everything else (embeddings, LayerNorms, MLPs, biases) is the random network as TransformerLens initialises it.
+Everything else (embeddings, LayerNorms, MLPs, biases) keeps its random network initialisation.
 
 E.g. three generators in the fixed order (λ = 0): before generator 1 only its own earlier tokens can change the
 prediction, so alpha puts all its weight on them.
@@ -27,9 +27,10 @@ import numpy as np
 import torch
 from einops import einsum
 from scipy.special import logsumexp
-from transformer_lens import HookedTransformer, HookedTransformerConfig
 
-from belief_readability.probes import Hooks
+from belief_readability.probes import FixedAttention
+from belief_readability.training import new_model
+from belief_readability.transformer import Transformer
 
 PROBABILITY_FLOOR = 1e-6
 # Covariances below this are floating-point rounding, not real: they are products of two changes, and rounding changes a
@@ -140,12 +141,12 @@ def covariance_attention(histories: np.ndarray, next_token_of: NextTokenFunction
     return normalised_columns(covariance)
 
 
-def injection_matrices(model: HookedTransformer, seed: int, history_predictions: np.ndarray) -> torch.Tensor:
+def injection_matrices(model: Transformer, seed: int, history_predictions: np.ndarray) -> torch.Tensor:
     """U [layer, model width, vocabulary]: standard normal entries, every layer but the first scaled so that the mean
     length of U_l q over history_predictions (q [history, position, vocabulary]) is the mean length of an embedding.
     Layer 0 is zero: nothing is added before the first block."""
     number_of_layers = model.cfg.n_layers
-    embedding_length = model.W_E.detach().cpu().double().norm(dim=-1).mean()
+    embedding_length = model.embed.W_E.detach().cpu().double().norm(dim=-1).mean()
     random_generator = torch.Generator().manual_seed(INJECTION_SEED_OFFSET + seed)
     shape = (number_of_layers, model.cfg.d_model, model.cfg.d_vocab)
     matrices = torch.randn(shape, generator=random_generator, dtype=torch.float64)
@@ -157,40 +158,10 @@ def injection_matrices(model: HookedTransformer, seed: int, history_predictions:
     return matrices
 
 
-def random_network(model_config: dict, seed: int, device: str) -> HookedTransformer:
+def random_network(model_config: dict, seed: int, device: str) -> Transformer:
     """The untrained transformer with the configuration of a trained one; seed 0 is what the trained runs started
     from."""
-    return HookedTransformer(HookedTransformerConfig(**{**model_config, "seed": seed}, device=device)).eval()
-
-
-def null_model_hooks(attention: np.ndarray, injections: torch.Tensor, predictions: np.ndarray,
-                     device: str) -> Callable[[slice], Hooks]:
-    """The TransformerLens hooks that turn a random network into the null model, for probes.activations.
-
-    attention alpha [m, n], the same in every layer; injections U [layer, width, vocabulary]; predictions q [sequence,
-    position, vocabulary] of the sequences the network will be run on."""
-    pattern_of_every_head = torch.tensor(attention.T, dtype=torch.float32, device=device)  # [query n, key m]
-    injections_on_device = injections.to(device=device, dtype=torch.float32)
-
-    def hooks_of_sequences(sequences: slice) -> Hooks:
-        predictions_on_device = torch.tensor(predictions[sequences], dtype=torch.float32, device=device)
-
-        def replace_attention(pattern: torch.Tensor, hook) -> torch.Tensor:
-            return pattern_of_every_head.expand_as(pattern).clone()
-
-        def add_injection(residual_stream: torch.Tensor, hook) -> torch.Tensor:
-            injected = einsum(predictions_on_device, injections_on_device[hook.layer()],
-                              "sequence position token, width token -> sequence position width")
-            return residual_stream + injected
-
-        hooks = []
-        for layer in range(len(injections)):
-            hooks.append((f"blocks.{layer}.attn.hook_pattern", replace_attention))
-            if layer > 0:
-                hooks.append((f"blocks.{layer}.hook_resid_pre", add_injection))
-        return hooks
-
-    return hooks_of_sequences
+    return new_model({**model_config, "seed": seed}, device).eval()
 
 
 class NullModel:
@@ -199,8 +170,8 @@ class NullModel:
     histories, next_token_of and alternatives as covariance_attention takes them. E.g.
         null_model = NullModel(histories, next_token_of, alternatives)
         network = random_network(model_config, seed, device)
-        hooks = null_model.hooks(network, seed, null_model.predictions(inputs), device)
-        activations(network, inputs, hook_name, positions, device, hooks)"""
+        fixed = null_model.fixed_attention(network, seed, null_model.predictions(inputs), device)
+        activations(network, inputs, positions, device, fixed)"""
 
     def __init__(self, histories: np.ndarray, next_token_of: NextTokenFunction, alternatives: np.ndarray,
                  after_change: AlternativePrediction | None = None):
@@ -212,7 +183,8 @@ class NullModel:
         """q [sequence, position, vocabulary] of model inputs [sequence, position]."""
         return centred_log_prediction(self.next_token_of(inputs))
 
-    def hooks(self, network: HookedTransformer, seed: int, predictions: np.ndarray,
-              device: str) -> Callable[[slice], Hooks]:
-        injections = injection_matrices(network, seed, self.history_predictions)
-        return null_model_hooks(self.attention, injections, predictions, device)
+    def fixed_attention(self, network: Transformer, seed: int, predictions: np.ndarray, device: str) -> FixedAttention:
+        """Keep the predictions on the CPU until each batch of sequences is read."""
+        weights = torch.as_tensor(self.attention.T, dtype=torch.float32, device=device)
+        injections = injection_matrices(network, seed, self.history_predictions).to(device=device, dtype=torch.float32)
+        return FixedAttention(weights, (predictions, injections))

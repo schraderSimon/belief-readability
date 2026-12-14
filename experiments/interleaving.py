@@ -7,9 +7,8 @@ final-layer residual stream, and do the same with the null model.
     uv run python -m experiments.interleaving null-model
 
 Training: batch b is drawn from seed b. By default training uses a compiled forward pass, scaled dot-product
-attention and fused AdamW. Pass --no-fast for the original TransformerLens training path (on one GPU, 100k steps
-took about two hours and 300k about five). Rounding can change the learned weights. Evaluation and snapshots
-always use the original TransformerLens model.
+attention and fused AdamW. Pass --no-fast to disable compilation and fused AdamW. Both modes train in
+float32. Rounding can change the learned weights.
 
 Readout: the sequences are in the fixed order, whatever λ the model was trained on. The input positions are grouped by
 which generator comes next: class c holds the positions N r + c of rounds r = 1, ..., 31, at which the model has read the
@@ -26,12 +25,10 @@ results/null_model/interleaving.json: {probe: [seed][generator that comes next][
 
 import argparse
 import json
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from transformer_lens import HookedTransformer
 
 from belief_readability.null_model.null_model import (
     HISTORIES,
@@ -42,7 +39,7 @@ from belief_readability.null_model.null_model import (
     random_network,
 )
 from belief_readability.probes import (
-    Hooks,
+    FixedAttention,
     activations,
     held_out_r_squared,
     least_squares_predictions,
@@ -68,7 +65,6 @@ from belief_readability.settings import (
     BATCH_SIZE,
     EVALUATION_SEED,
     EVALUATION_SEQUENCES,
-    FINAL_RESIDUAL_STREAM,
     RESULTS_DIRECTORY,
     RUNS_DIRECTORY,
     SEED,
@@ -76,12 +72,14 @@ from belief_readability.settings import (
 from belief_readability.training import (
     Schedule,
     TrainingTask,
+    add_fast_option,
     choose_device,
     load_model,
     log_spaced_steps,
     train,
     transformer_config,
 )
+from belief_readability.transformer import Transformer
 
 # 100k steps: λ = 0, 0.001, 0.01, 0.1 with rotary and learned positions (width 128), λ = 0 and 0.1 at widths 64 and 256,
 # and the announced model. 300k steps: λ = 0.1 at several widths, λ = 0.03 and 0.05.
@@ -208,15 +206,14 @@ class ReadoutData:
         self.test_sequences = np.flatnonzero(self.is_test_sequence.numpy())
 
 
-def readout_grids(model: HookedTransformer, data: ReadoutData, strength: float, probes: list[str], device: str,
-                  hooks_of_sequences: Callable[[slice], Hooks] | None = None) -> dict[str, np.ndarray]:
+def readout_grids(model: Transformer, data: ReadoutData, strength: float, probes: list[str], device: str,
+                  fixed: FixedAttention | None = None) -> dict[str, np.ndarray]:
     """One pass over the inputs for all probes and position classes at the given announced strength."""
     count = data.number_of_generators
     if set(probes) - {SHARED_PROBE, PER_POSITION_PROBE}:
         raise ValueError(f"Unknown probe in {probes}")
     grids = {probe: np.empty((count, count)) for probe in probes}
-    residual = activations(model, data.inputs[strength], FINAL_RESIDUAL_STREAM, slice(None), device,
-                           hooks_of_sequences, dtype=np.float32)
+    residual = activations(model, data.inputs[strength], slice(None), device, fixed, dtype=np.float32)
     for position_class, positions in enumerate(data.positions):
         # positions_before selects every count-th position. A strided view avoids a second float32 copy.
         features = residual[:, positions[0]::count].astype(np.float64)
@@ -237,7 +234,7 @@ def readout_grids(model: HookedTransformer, data: ReadoutData, strength: float, 
     return grids
 
 
-def readout_rows(model: HookedTransformer, data: ReadoutData, probes: list[str], device: str) -> list[dict]:
+def readout_rows(model: Transformer, data: ReadoutData, probes: list[str], device: str) -> list[dict]:
     rows = []
     for strength in data.inputs:
         for probe, grid in readout_grids(model, data, strength, probes, device).items():
@@ -289,8 +286,8 @@ def read_null_model() -> None:
     results = {SHARED_PROBE: [], PER_POSITION_PROBE: []}
     for seed in SEEDS:
         network = random_network(condition.model_config, seed, device)
-        hooks = null_model.hooks(network, seed, predictions, device)
-        for probe, grid in readout_grids(network, data, condition.strength, list(results), device, hooks).items():
+        fixed = null_model.fixed_attention(network, seed, predictions, device)
+        for probe, grid in readout_grids(network, data, condition.strength, list(results), device, fixed).items():
             results[probe].append(grid.tolist())
         print(f"null model, seed {seed}: read", flush=True)
     path = RESULTS_DIRECTORY / "null_model" / "interleaving.json"
@@ -310,8 +307,7 @@ def main() -> None:
         if command == "readout":
             command_parser.add_argument("--last", action="store_true", help="only the last snapshot")
         else:
-            command_parser.add_argument("--fast", action=argparse.BooleanOptionalAction, default=True,
-                                        help="compile training with SDPA and fused AdamW (default: enabled)")
+            add_fast_option(command_parser)
     arguments = parser.parse_args()
     if arguments.command == "list":
         for schedule_name in SCHEDULES:
