@@ -6,6 +6,7 @@ distance, and no attention, next to the covariance rule and the trained models (
     uv run python -m experiments.geometric_null floors        geometric null at λ = 0 with lower probability floors
     uv run python -m experiments.geometric_null probabilities  the three null models with the probabilities injected instead
                                                               of their logs, with and without an injection before block 1
+    uv run python -m experiments.geometric_null first-block   as probabilities, every block; read after block 1 of 4
     uv run python -m experiments.geometric_null bases         geometric null at λ = 0 and 0.1 with bases 1/4 and 3/4
 
 Everything runs on the CPU. Writes results/geometric_null/<readout>/<model>-lambda-<λ>.json: {"grids": one 3 x 3 grid per
@@ -26,7 +27,7 @@ from belief_readability.null_model.null_model import (
     own_position_attention,
     random_network,
 )
-from belief_readability.settings import RESULTS_DIRECTORY
+from belief_readability.settings import NUMBER_OF_LAYERS, RESULTS_DIRECTORY
 from belief_readability.training import load_model
 from experiments.interleaving import (
     PER_POSITION_PROBE,
@@ -57,16 +58,22 @@ HIS_GEOMETRIC_GRID = np.array([[0.834, 0.689, 0.674], [0.560, 0.829, 0.678], [0.
 
 @dataclass(frozen=True)
 class Readout:
-    """A probe and the first input position that is read. E.g. from position 3: rounds 2-32, counted from 1."""
+    """A probe, the first input position that is read, and after how many of the model's blocks. E.g. from position 3:
+    rounds 2-32, counted from 1."""
     probe: str
     first_position: int
+    number_of_blocks: int = NUMBER_OF_LAYERS
 
     @property
     def name(self) -> str:
-        return f"{self.probe.replace(' ', '-')}-from-position-{self.first_position}"
+        name = f"{self.probe.replace(' ', '-')}-from-position-{self.first_position}"
+        if self.number_of_blocks != NUMBER_OF_LAYERS:
+            name += f"-after-block-{self.number_of_blocks}"
+        return name
 
 
 PAPER_READOUT = Readout(PER_POSITION_PROBE, 3)
+FIRST_BLOCK_READOUT = Readout(PER_POSITION_PROBE, 3, number_of_blocks=1)
 READOUTS = [Readout(probe, first_position) for probe in [PER_POSITION_PROBE, SHARED_PROBE]
             for first_position in [3, 6, 16]]
 
@@ -131,6 +138,7 @@ def read_trained_model(strength: float, readout: Readout) -> None:
     schedule_name = SCHEDULE_OF_STRENGTH[strength]
     snapshots = run_directory_of(schedule_name, condition) / "snapshots"
     model = load_model(condition.model_config, snapshots, SCHEDULES[schedule_name].steps, DEVICE)
+    model.blocks = model.blocks[:readout.number_of_blocks]
     data = ReadoutData(condition, readout.first_position)
     grids = readout_grids(model, data, strength, [readout.probe], DEVICE)
     save_grids(readout, "trained", strength, [grids[readout.probe]])
@@ -149,6 +157,7 @@ def read_null_variant(variant: NullVariant, strength: float, readout: Readout) -
     for seed in SEEDS:
         network = random_network(condition.model_config, seed, DEVICE)
         fixed = null_model.fixed_attention(network, seed, predictions, DEVICE)
+        network.blocks = network.blocks[:readout.number_of_blocks]
         grids_of_probes = readout_grids(network, data, strength, [readout.probe], DEVICE, fixed)
         grids.append(grids_of_probes[readout.probe])
     save_grids(readout, variant.name, strength, grids)
@@ -159,6 +168,13 @@ def read_probability_variants(strength: float) -> None:
         for injects_before_first_block in [False, True]:
             variant = NullVariant(rule, injects_probabilities=True, injects_before_first_block=injects_before_first_block)
             read_null_variant(variant, strength, PAPER_READOUT)
+
+
+def read_after_the_first_block(strength: float) -> None:
+    read_trained_model(strength, FIRST_BLOCK_READOUT)
+    for rule in [COVARIANCE, GEOMETRIC, OWN_POSITION]:
+        variant = NullVariant(rule, injects_probabilities=True, injects_before_first_block=True)
+        read_null_variant(variant, strength, FIRST_BLOCK_READOUT)
 
 
 def calibrate() -> None:
@@ -174,7 +190,7 @@ def calibrate() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["calibrate", "grids", "floors", "bases", "probabilities"])
+    parser.add_argument("command", choices=["calibrate", "grids", "floors", "bases", "probabilities", "first-block"])
     command = parser.parse_args().command
     if command == "calibrate":
         calibrate()
@@ -186,6 +202,9 @@ def main() -> None:
     elif command == "floors":
         for probability_floor in [1e-6, 1e-10, 1e-14]:
             read_null_variant(NullVariant(GEOMETRIC, probability_floor=probability_floor), 0.0, PAPER_READOUT)
+    elif command == "first-block":
+        for strength in STRENGTHS:
+            read_after_the_first_block(strength)
     elif command == "probabilities":
         for strength in STRENGTHS:
             read_probability_variants(strength)

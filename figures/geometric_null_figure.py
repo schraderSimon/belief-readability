@@ -4,8 +4,9 @@ the covariance rule, with geometric attention, without attention). Same colours 
 Reads results/geometric_null (made by experiments/geometric_null.py): rows of a grid = the process that speaks next,
 columns = the process whose belief is read; null models: mean over 5 random networks. The argument says what the null
 models get: the log next-token probabilities (before every block but the first), or the probabilities before every block.
-Usage: python geometric_null_figure.py [logs | probabilities]; writes geometric_null.png or
-geometric_null_probabilities.png into results/geometric_null.
+With first-block the null models get the probabilities too, but every model is read after its first block, not its last.
+Usage: python geometric_null_figure.py [logs | probabilities | first-block]; writes geometric_null.png,
+geometric_null_probabilities.png or geometric_null_first_block.png into results/geometric_null.
 """
 import json
 import sys
@@ -19,6 +20,7 @@ from paper_style import TEXT_WIDTH_IN, apply_style, save
 
 RESULTS = Path(__file__).parents[1] / "results/geometric_null"
 READOUT = "per-position-from-position-3"
+FIRST_BLOCK_READOUT = "per-position-from-position-3-after-block-1"
 STRENGTHS = ["0", "0.03", "0.05", "0.1", "0.5"]
 TITLE_OF_MODEL = {
     "trained": "Trained\nmodel",
@@ -28,25 +30,31 @@ TITLE_OF_MODEL = {
 }
 
 
-SUFFIX_OF_INJECTION = {"logs": "", "probabilities": "-probabilities-every-block"}
+# version of the figure: (folder of the grids, suffix of the null models' files, file of the figure)
+VERSIONS = {
+    "logs": (READOUT, "", "geometric_null.png"),
+    "probabilities": (READOUT, "-probabilities-every-block", "geometric_null_probabilities.png"),
+    "first-block": (FIRST_BLOCK_READOUT, "-probabilities-every-block", "geometric_null_first_block.png"),
+}
 
 
-def grid_of(model_name, strength):
+def grid_of(readout, model_name, strength):
     """The mean grid; NaN everywhere (drawn white) if this model has not been read yet."""
-    path = RESULTS / READOUT / f"{model_name}-lambda-{strength}.json"
+    path = RESULTS / readout / f"{model_name}-lambda-{strength}.json"
     if not path.exists():
         return np.full((3, 3), np.nan)
     return np.array(json.loads(path.read_text())["mean"])
 
 
-def draw(injection):
+def draw(version):
+    readout, null_model_suffix, _ = VERSIONS[version]
     figure, axes = plt.subplots(len(STRENGTHS), len(TITLE_OF_MODEL), figsize=(TEXT_WIDTH_IN, 7.3))
     figure.subplots_adjust(left=0.17, right=0.88, top=0.935, bottom=0.065, wspace=0.12, hspace=0.12)
     for row, strength in enumerate(STRENGTHS):
         for column, (model_name, title) in enumerate(TITLE_OF_MODEL.items()):
             ax = axes[row, column]
-            suffix = "" if model_name == "trained" else SUFFIX_OF_INJECTION[injection]
-            grid = grid_of(model_name + suffix, strength)
+            suffix = "" if model_name == "trained" else null_model_suffix
+            grid = grid_of(readout, model_name + suffix, strength)
             image = ax.imshow(grid, cmap=VIRIDIS, vmin=0, vmax=1)
             if np.isnan(grid).all():
                 ax.text(1, 1, "not read yet", ha="center", va="center", fontsize=9, color="#777777")
@@ -81,6 +89,5 @@ def draw(injection):
 
 if __name__ == "__main__":
     apply_style()
-    chosen_injection = sys.argv[1] if len(sys.argv) > 1 else "logs"
-    file_name = "geometric_null.png" if chosen_injection == "logs" else "geometric_null_probabilities.png"
-    save(draw(chosen_injection), RESULTS / file_name)
+    chosen_version = sys.argv[1] if len(sys.argv) > 1 else "logs"
+    save(draw(chosen_version), RESULTS / VERSIONS[chosen_version][2])
