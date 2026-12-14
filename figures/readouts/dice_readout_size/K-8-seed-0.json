@@ -1,0 +1,39 @@
+{
+ "number of dice": 8,
+ "fraction dropped": {
+  "2000": 0.1301160714285714,
+  "16000": 0.13419084821428573
+ },
+ "belief R²": {
+  "trained": {
+   "2000": {
+    "held out": 0.9968699198685248,
+    "fitting sequences": 0.9969595665326271
+   },
+   "16000": {
+    "held out": 0.9968507370363305,
+    "fitting sequences": 0.9968905889455206
+   }
+  },
+  "untrained": {
+   "2000": {
+    "held out": 0.5691769124894976,
+    "fitting sequences": 0.573988128769653
+   },
+   "16000": {
+    "held out": 0.5716172421764931,
+    "fitting sequences": 0.5728337182130248
+   }
+  },
+  "counts only": {
+   "2000": {
+    "held out": 0.44249370163368773,
+    "fitting sequences": 0.4491365864709179
+   },
+   "16000": {
+    "held out": 0.44770842766600294,
+    "fitting sequences": 0.4480529341924725
+   }
+  }
+ }
+}

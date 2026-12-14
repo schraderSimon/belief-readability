@@ -12,6 +12,7 @@ to read the exact beliefs about these hidden states from the residual stream aft
 | `experiments/interleaving.py` | Independent MRRXOR generators take turns, in a fixed order or sometimes in another one. |
 | `experiments/dice.py` | Every sequence is rolled with one of K biased dice; the belief is over the dice. |
 | `experiments/unseen_dice.py` | The dice models read on sequences rolled with dice outside the pool; the target stays the belief over the K dice. |
+| `experiments/dice_readout_size.py` | The dice probe with 16000 readout sequences instead of 2000: with many dice the held-out R² depends on their number. |
 | `experiments/mess3.py` | The interleaving experiment with Mess3 processes. |
 | `experiments/agents.py` | A ring of four agents that read each other's outputs. |
 | `experiments/learned_attention` | Random networks in which only the attention weights are learned (exploratory). |
@@ -61,6 +62,7 @@ The figures are drawn from the saved readouts in `figures/readouts`, so they nee
     uv run python figures/interleaving_figure.py
     uv run python figures/dice_figure.py
     uv run python figures/unseen_dice_loss_figure.py  # next-roll loss on dice outside the pool
+    uv run python figures/dice_readout_size_figure.py # panel (a) of the dice figure with 16000 readout sequences
     uv run python figures/figure1.py                  # a schematic
 
 ## Model
