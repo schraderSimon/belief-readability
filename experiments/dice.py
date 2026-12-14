@@ -101,6 +101,7 @@ SEED_OF_DICE_COUNT = {
     1000: 15, 2000: 16, 5000: 17,
 }
 DICE_COUNTS_OUTSIDE_THE_FIGURE = [2000, 5000]
+WIDTHS = [128, 256, 512]
 TRAINING_SEED = 1
 BATCH_SEEDS_PER_SEED = 1_000_000  # more than the steps of any schedule
 STOP_BELOW = 1e-4  # nats per roll of excess loss, measured every 1000 steps
@@ -175,10 +176,14 @@ def all_conditions() -> list[Condition]:
 
 
 def condition_named(name: str) -> Condition:
-    """A model of the dice figure, or K-2000 or K-5000."""
-    conditions = all_conditions() + [Condition(number_of_dice) for number_of_dice in DICE_COUNTS_OUTSIDE_THE_FIGURE]
-    by_name = {condition.name: condition for condition in conditions}
-    return by_name[name]
+    """The model with this name, for every number of dice that has a seed and every width in WIDTHS.
+    E.g. "K-4", "K-5000-width-512", "continuous-width-256"."""
+    for number_of_dice in SEED_OF_DICE_COUNT:
+        for width in WIDTHS:
+            condition = Condition(number_of_dice, width)
+            if condition.name == name:
+                return condition
+    raise KeyError(name)
 
 
 def evaluation_rolls_of(number_of_dice: int | None) -> np.ndarray:
