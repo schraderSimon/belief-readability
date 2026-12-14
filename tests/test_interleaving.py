@@ -144,7 +144,7 @@ def test_the_models():
     assert "n6-lambda-0.001-width-128-learned" in names
     assert "n3-announced-width-128-rope" in names
     long_names = [condition.name for condition in conditions_of("big-run-long")]
-    assert len(set(long_names)) == 9
+    assert len(set(long_names)) == 10
     assert "n6-lambda-0.03-width-128-rope" in long_names
     assert condition_named("big-run", "n3-announced-width-128-rope").vocabulary_size == 8
 

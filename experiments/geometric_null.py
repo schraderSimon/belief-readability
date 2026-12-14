@@ -2,7 +2,7 @@
 distance, and no attention, next to the covariance rule and the trained models (3 generators, width 128).
 
     uv run python -m experiments.geometric_null calibrate     which probe and positions reproduce his trained grid
-    uv run python -m experiments.geometric_null grids         λ = 0, 0.03, 0.05, 0.1: trained model and three null models
+    uv run python -m experiments.geometric_null grids         λ = 0, 0.03, 0.05, 0.1, 0.5: trained model and three null models
     uv run python -m experiments.geometric_null floors        geometric null at λ = 0 with lower probability floors
     uv run python -m experiments.geometric_null probabilities  the three null models with the probabilities injected instead
                                                               of their logs, with and without an injection before block 1
@@ -42,8 +42,9 @@ from experiments.interleaving import (
 DEVICE = "cpu"
 DIRECTORY = RESULTS_DIRECTORY / "geometric_null"
 
-STRENGTHS = [0.0, 0.03, 0.05, 0.1]
-SCHEDULE_OF_STRENGTH = {0.0: "big-run", 0.03: "big-run-long", 0.05: "big-run-long", 0.1: "big-run-long"}
+STRENGTHS = [0.0, 0.03, 0.05, 0.1, 0.5]
+SCHEDULE_OF_STRENGTH = {0.0: "big-run", 0.03: "big-run-long", 0.05: "big-run-long", 0.1: "big-run-long",
+                        0.5: "big-run-long"}
 
 COVARIANCE = "covariance"
 GEOMETRIC = "geometric"
