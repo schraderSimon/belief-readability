@@ -6,14 +6,18 @@ probability λ / (N! - 1). λ is called `strength` in the code. At λ = 0 the or
 
 import itertools
 import math
+from functools import cache
 
 import numpy as np
 
 
+@cache
 def all_orders(number_of_generators: int) -> np.ndarray:
     """Every order of the generators [order, place in the round], the fixed order first.
     E.g. 3 generators -> (0 1 2), (0 2 1), (1 0 2), (1 2 0), (2 0 1), (2 1 0)."""
-    return np.array(list(itertools.permutations(range(number_of_generators))), dtype=np.int64)
+    orders = np.array(list(itertools.permutations(range(number_of_generators))), dtype=np.int64)
+    orders.setflags(write=False)
+    return orders
 
 
 def sample_orders(strengths: np.ndarray, random_generator: np.random.Generator, number_of_generators: int,

@@ -73,7 +73,6 @@ from belief_readability.settings import (
     BATCH_SIZE,
     EVALUATION_SEED,
     EVALUATION_SEQUENCES,
-    FINAL_RESIDUAL_STREAM,
     RESULTS_DIRECTORY,
     RUNS_DIRECTORY,
     SEED,
@@ -82,6 +81,7 @@ from belief_readability.training import (
     Optimisation,
     Schedule,
     TrainingTask,
+    add_fast_option,
     choose_device,
     every,
     excess_losses_of,
@@ -263,7 +263,7 @@ def readout_of(condition: Condition, device: str) -> dict:
     results = {}
     for name, step in [("untrained", 0), ("trained", final_step_of(condition.run_directory))]:
         model = load_model(condition.model_config, condition.run_directory / "checkpoints", step, device)
-        residual_stream = activations(model, data.inputs, FINAL_RESIDUAL_STREAM, READOUT_POSITIONS, device)
+        residual_stream = activations(model, data.inputs, READOUT_POSITIONS, device)
         results[name] = data.scores_of(residual_stream)
     if data.belief is not None:
         centred_log_belief = data.log_belief - data.log_belief.mean(axis=-1, keepdims=True)
@@ -306,7 +306,7 @@ def read_over_training(condition: Condition) -> None:
             continue
         saved_models = checkpoints if step in checkpoint_steps else snapshots
         model = load_model(condition.model_config, saved_models, step, device)
-        residual_stream = activations(model, data.inputs, FINAL_RESIDUAL_STREAM, READOUT_POSITIONS, device)
+        residual_stream = activations(model, data.inputs, READOUT_POSITIONS, device)
         row = {"step": step, "excess loss": None, "share of the gain": None}
         if step in excess_losses:
             row["excess loss"] = excess_losses[step]
@@ -336,8 +336,8 @@ def null_model_scores(number_of_dice: int, every_probe: bool) -> list[dict]:
     scores_of_seeds = []
     for seed in SEEDS:
         network = random_network(Condition(number_of_dice).model_config, seed, device)
-        hooks = null_model.hooks(network, seed, predictions, device)
-        residual_stream = activations(network, data.inputs, FINAL_RESIDUAL_STREAM, READOUT_POSITIONS, device, hooks)
+        fixed = null_model.fixed_attention(network, seed, predictions, device)
+        residual_stream = activations(network, data.inputs, READOUT_POSITIONS, device, fixed)
         scores = data.scores_of_every_probe(residual_stream) if every_probe else data.scores_of(residual_stream)
         scores_of_seeds.append(scores)
         print(f"null model, K = {number_of_dice}, seed {seed}: {scores}", flush=True)
@@ -374,6 +374,8 @@ def main() -> None:
         command_parser.add_argument("condition")
         command_parser.add_argument("--steps", type=int, help="train for exactly this many steps, with snapshots")
         command_parser.add_argument("--seed", type=int, default=SEED)
+        if command == "train":
+            add_fast_option(command_parser)
     arguments = parser.parse_args()
     if arguments.command == "list":
         print("\n".join(condition.name for condition in all_conditions()))
@@ -392,7 +394,7 @@ def main() -> None:
     else:
         condition = replace(condition_named(arguments.condition), fixed_steps=arguments.steps, seed=arguments.seed)
         if arguments.command == "train":
-            train(task_of(condition), choose_device())
+            train(task_of(condition), choose_device(), fast=arguments.fast)
         else:
             read_over_training(condition)
 

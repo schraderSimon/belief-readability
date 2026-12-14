@@ -13,9 +13,11 @@ def rotary_model():
 
 def test_no_positional_term_in_the_residual_stream():
     """The same token at positions 1 and 3 gives the same residual stream before the first block."""
-    _, cache = rotary_model().run_with_cache(torch.tensor([[6, 0, 1, 0, 1]]))
-    residual_stream = cache["blocks.0.hook_resid_pre"][0]
-    assert torch.equal(residual_stream[1], residual_stream[3])
+    model = rotary_model()
+    inputs = []
+    model.blocks[0].register_forward_pre_hook(lambda module, args: inputs.append(args[0]))
+    model(torch.tensor([[6, 0, 1, 0, 1]]))
+    assert torch.equal(inputs[0][0, 1], inputs[0][0, 3])
 
 
 def test_output_depends_on_token_order():
@@ -31,4 +33,4 @@ def test_learned_positions_are_the_default():
     learned = InterleavingCondition(3, 0.1, rotary_positions=False).model_config
     for config in [learned, DiceCondition(4).model_config]:
         assert "positional_embedding_type" not in config
-    assert new_model(learned, "cpu").W_pos.shape == (96, 128)
+    assert new_model(learned, "cpu").pos_embed.W_pos.shape == (96, 128)
