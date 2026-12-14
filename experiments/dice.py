@@ -317,14 +317,17 @@ def read_over_training(condition: Condition) -> None:
         print(f"{condition.name}, seed {condition.seed}: {row}", flush=True)
 
 
-def null_model_of(number_of_dice: int) -> NullModel:
-    """Every roll of a history can be replaced by each of the other five faces."""
+def null_model_of(number_of_dice: int, attention: np.ndarray | None = None, injects_probabilities: bool = False,
+                  injects_before_first_block: bool = False) -> NullModel:
+    """Every roll of a history can be replaced by each of the other five faces. The options are those of NullModel."""
     def next_token_of(inputs: np.ndarray) -> np.ndarray:
         return exact_next_token_of_inputs(inputs, number_of_dice)
 
     histories = model_inputs(sample_rolls(number_of_dice, HISTORIES, HISTORY_SEED))
     alternatives = alternatives_by_generator([list(range(FACES))], VOCABULARY_SIZE)
-    return NullModel(histories, next_token_of, alternatives)
+    return NullModel(histories, next_token_of, alternatives, attention=attention,
+                     injects_probabilities=injects_probabilities,
+                     injects_before_first_block=injects_before_first_block)
 
 
 def null_model_scores(number_of_dice: int, every_probe: bool) -> list[dict]:
