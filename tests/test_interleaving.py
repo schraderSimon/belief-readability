@@ -1,6 +1,7 @@
 """Interleaved MRRXOR: the exact beliefs and next-token distribution against brute force, the sampler against the exact
 distribution, the list of models and the two training schedules."""
 
+from dataclasses import replace
 from unittest.mock import patch
 
 import numpy as np
@@ -12,9 +13,18 @@ from belief_readability.null_model.null_model import alternatives_by_generator, 
 from belief_readability.processes import interleaving as process
 from belief_readability.processes.orders import all_orders
 from belief_readability.third_party.belief_state import mrrxor
-from belief_readability.training import learning_rate_at
+from belief_readability.training import GPT2_INITIALISATION, Optimisation, learning_rate_at
 from experiments import interleaving
-from experiments.interleaving import SCHEDULES, Condition, condition_named, conditions_of
+from experiments.interleaving import (
+    BATCH_SEEDS_PER_SEED,
+    SCHEDULES,
+    Condition,
+    condition_named,
+    conditions_of,
+    readouts_directory_of,
+    run_directory_of,
+    task_of,
+)
 from tests.test_orders import order_probabilities
 
 
@@ -169,6 +179,28 @@ def test_bits_do_not_depend_on_lambda():
     random, _ = process.sample_sequences(Condition(3, 0.1), 20, 5)
     np.testing.assert_array_equal(process.bits_of(fixed, 3), process.bits_of(random, 3))
     assert process.transition_tensor().dtype == torch.float64
+
+
+def test_control_runs_change_only_the_named_setting():
+    """Seed 0 draws batch b from seed b, as ever; other seeds draw other batches; every run has its own folders."""
+    default = Condition(3, 0.1)
+    tokens_of_seed_7, _ = process.sample_sequences(default, 256, 7)
+    np.testing.assert_array_equal(task_of("big-run", default).batch(7)[1], tokens_of_seed_7)
+
+    other_seed = replace(default, optimisation=Optimisation(seed=1))
+    tokens_of_offset_seed, _ = process.sample_sequences(default, 256, 1_000_007)
+    np.testing.assert_array_equal(task_of("big-run", other_seed).batch(7)[1], tokens_of_offset_seed)
+    assert BATCH_SEEDS_PER_SEED > max(schedule.steps for schedule in SCHEDULES.values())
+
+    large_batch = replace(default, optimisation=Optimisation(batch_size=4096))
+    assert task_of("big-run", large_batch).batch(7)[1].shape == (4096, 96)
+
+    conditions = [default, other_seed, large_batch]
+    for changed in [Optimisation(weight_decay=0.0), Optimisation(initialisation=GPT2_INITIALISATION)]:
+        conditions.append(replace(default, optimisation=changed))
+    assert default.name == "n3-lambda-0.1-width-128-rope"
+    assert len({run_directory_of("big-run", condition) for condition in conditions}) == 5
+    assert len({readouts_directory_of("big-run", condition) for condition in conditions}) == 5
 
 
 @pytest.mark.parametrize("count", [1, 3, 6])

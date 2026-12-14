@@ -6,16 +6,22 @@ final-layer residual stream, and do the same with the null model.
     uv run python -m experiments.interleaving readout big-run n3-lambda-0-width-128-rope --last
     uv run python -m experiments.interleaving null-model
 
-Training: batch b is drawn from seed b. By default training uses a compiled forward pass, scaled dot-product
-attention and fused AdamW. Pass --no-fast to disable compilation and fused AdamW. Both modes train in
-float32. Rounding can change the learned weights.
+Control runs change one training setting, with the same options for train and readout, e.g.
+    uv run python -m experiments.interleaving train big-run n3-lambda-0-width-128-rope --weight-decay 0
+The options are --weight-decay, --batch-size, --initialisation (default or gpt2) and --seed. The readout sequences are
+the same for all of them.
+
+Training: batch b of seed s is drawn from seed 1,000,000 s + b, so different seeds never share a batch. By default
+training uses a compiled forward pass, scaled dot-product attention and fused AdamW. Pass --no-fast to disable
+compilation and fused AdamW. Both modes train in float32. Rounding can change the learned weights.
 
 Readout: the sequences are in the fixed order, whatever λ the model was trained on. The input positions are grouped by
 which generator comes next: class c holds the positions N r + c of rounds r = 1, ..., 31, at which the model has read the
 rounds before r and generators 0, ..., c-1 of round r. Every class gets its own probes (belief_readability/probes.py):
     shared         one map for the class's 31 positions (Artemy Kolchinsky's probe)
     per position   one map for each of its 31 positions; only for the last snapshot
-Every snapshot is read, or with --last the last one only; snapshots already read are skipped. Writes
+Every snapshot is read, or with --last the last one only; snapshots already read are skipped. With
+--per-position-at-every-snapshot the per-position probe is fitted at every snapshot, not only the last. Writes
 results/interleaving/<schedule>/<condition>/step_<step>.json: a list of rows {readout_strength (the λ the model is told),
 position_class, generator, can_emit_next, probe, r_squared}.
 
@@ -25,7 +31,7 @@ results/null_model/interleaving.json: {probe: [seed][generator that comes next][
 
 import argparse
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -63,14 +69,15 @@ from belief_readability.processes.interleaving import (
     sample_sequences,
 )
 from belief_readability.settings import (
-    BATCH_SIZE,
     EVALUATION_SEED,
     EVALUATION_SEQUENCES,
     RESULTS_DIRECTORY,
     RUNS_DIRECTORY,
-    SEED,
 )
 from belief_readability.training import (
+    DEFAULT_INITIALISATION,
+    GPT2_INITIALISATION,
+    Optimisation,
     Schedule,
     TrainingTask,
     add_fast_option,
@@ -102,6 +109,7 @@ SCHEDULES = {
 
 READOUT_SEQUENCES = 8192
 READOUT_SEED = 0
+BATCH_SEEDS_PER_SEED = 1_000_000  # more than the steps of any schedule
 FIRST_READOUT_ROUND = 1  # the first round (0) is left out: at its start nothing is known yet
 
 SHARED_PROBE = "shared"
@@ -110,16 +118,26 @@ PER_POSITION_PROBE = "per position"
 
 @dataclass(frozen=True)
 class Condition(Interleaving):
-    """One trained model: the process it is trained on, its width and its kind of positions."""
+    """One trained model: the process it is trained on, its width, its kind of positions and its training settings."""
     width: int = 128
     rotary_positions: bool = True
+    optimisation: Optimisation = Optimisation()
 
     @property
     def name(self) -> str:
-        """E.g. "n3-lambda-0.01-width-128-rope", "n6-lambda-0-width-128-learned", "n3-announced-width-128-rope"."""
+        """E.g. "n3-lambda-0.01-width-128-rope", "n6-lambda-0-width-128-learned", "n3-announced-width-128-rope"; with
+        weight decay 0 "n3-lambda-0-width-128-rope-weight-decay-0". The seed is not part of the name."""
         strength_part = "announced" if self.announced else f"lambda-{self.strength:g}"
         positions_part = "rope" if self.rotary_positions else "learned"
-        return f"n{self.number_of_generators}-{strength_part}-width-{self.width}-{positions_part}"
+        name = f"n{self.number_of_generators}-{strength_part}-width-{self.width}-{positions_part}"
+        defaults = Optimisation()
+        if self.optimisation.weight_decay != defaults.weight_decay:
+            name += f"-weight-decay-{self.optimisation.weight_decay:g}"
+        if self.optimisation.batch_size != defaults.batch_size:
+            name += f"-batch-{self.optimisation.batch_size}"
+        if self.optimisation.initialisation != defaults.initialisation:
+            name += f"-{self.optimisation.initialisation}-init"
+        return name
 
     @property
     def model_config(self) -> dict:
@@ -158,16 +176,22 @@ def condition_named(schedule_name: str, condition_name: str) -> Condition:
 
 
 def run_directory_of(schedule_name: str, condition: Condition) -> Path:
-    return RUNS_DIRECTORY / schedule_name / condition.name / f"seed-{SEED}"
+    return RUNS_DIRECTORY / schedule_name / condition.name / f"seed-{condition.optimisation.seed}"
 
 
 def readouts_directory_of(schedule_name: str, condition: Condition) -> Path:
-    return RESULTS_DIRECTORY / "interleaving" / schedule_name / condition.name
+    """E.g. results/interleaving/big-run/n3-lambda-0-width-128-rope for seed 0, ...-rope-seed-1 for seed 1."""
+    seed = condition.optimisation.seed
+    seed_part = "" if seed == Optimisation().seed else f"-seed-{seed}"
+    return RESULTS_DIRECTORY / "interleaving" / schedule_name / f"{condition.name}{seed_part}"
 
 
 def task_of(schedule_name: str, condition: Condition) -> TrainingTask:
+    optimisation = condition.optimisation
+
     def batch(step: int) -> tuple[np.ndarray, np.ndarray]:
-        tokens, strengths = sample_sequences(condition, BATCH_SIZE, step)
+        batch_seed = BATCH_SEEDS_PER_SEED * optimisation.seed + step
+        tokens, strengths = sample_sequences(condition, optimisation.batch_size, batch_seed)
         return model_inputs(condition, tokens, strengths), tokens
 
     evaluation_tokens, evaluation_strengths = sample_sequences(condition, EVALUATION_SEQUENCES, EVALUATION_SEED)
@@ -179,6 +203,7 @@ def task_of(schedule_name: str, condition: Condition) -> TrainingTask:
         evaluation_inputs=model_inputs(condition, evaluation_tokens, evaluation_strengths),
         evaluation_exact=exact_next_token(condition, evaluation_tokens, evaluation_strengths),
         description={"condition": condition.name, "epsilon": EPSILON, "rounds": ROUNDS},
+        optimisation=optimisation,
     )
 
 
@@ -255,7 +280,8 @@ def readout_rows(model: Transformer, data: ReadoutData, probes: list[str], devic
     return rows
 
 
-def read_snapshots(schedule_name: str, condition: Condition, last_only: bool) -> None:
+def read_snapshots(schedule_name: str, condition: Condition, last_only: bool,
+                   per_position_at_every_snapshot: bool) -> None:
     schedule = SCHEDULES[schedule_name]
     device = choose_device()
     data = ReadoutData(condition)
@@ -267,7 +293,8 @@ def read_snapshots(schedule_name: str, condition: Condition, last_only: bool) ->
         path = readouts_directory / f"step_{step:06d}.json"
         if path.exists():
             continue
-        probes = [SHARED_PROBE, PER_POSITION_PROBE] if step == schedule.steps else [SHARED_PROBE]
+        fits_per_position = per_position_at_every_snapshot or step == schedule.steps
+        probes = [SHARED_PROBE, PER_POSITION_PROBE] if fits_per_position else [SHARED_PROBE]
         model = load_model(condition.model_config, snapshots, step, device)
         path.write_text(json.dumps(readout_rows(model, data, probes, device), indent=1))
         print(f"{condition.name}: step {step} read", flush=True)
@@ -316,8 +343,15 @@ def main() -> None:
         command_parser = commands.add_parser(command)
         command_parser.add_argument("schedule", choices=list(SCHEDULES))
         command_parser.add_argument("condition")
+        defaults = Optimisation()
+        command_parser.add_argument("--weight-decay", type=float, default=defaults.weight_decay)
+        command_parser.add_argument("--batch-size", type=int, default=defaults.batch_size)
+        command_parser.add_argument("--initialisation", default=defaults.initialisation,
+                                    choices=[DEFAULT_INITIALISATION, GPT2_INITIALISATION])
+        command_parser.add_argument("--seed", type=int, default=defaults.seed)
         if command == "readout":
             command_parser.add_argument("--last", action="store_true", help="only the last snapshot")
+            command_parser.add_argument("--per-position-at-every-snapshot", action="store_true")
         else:
             add_fast_option(command_parser)
     arguments = parser.parse_args()
@@ -328,11 +362,14 @@ def main() -> None:
     elif arguments.command == "null-model":
         read_null_model()
     else:
-        condition = condition_named(arguments.schedule, arguments.condition)
+        optimisation = Optimisation(arguments.weight_decay, arguments.batch_size, arguments.initialisation,
+                                    arguments.seed)
+        condition = replace(condition_named(arguments.schedule, arguments.condition), optimisation=optimisation)
         if arguments.command == "train":
             train(task_of(arguments.schedule, condition), choose_device(), fast=arguments.fast)
         else:
-            read_snapshots(arguments.schedule, condition, arguments.last)
+            read_snapshots(arguments.schedule, condition, arguments.last,
+                           arguments.per_position_at_every_snapshot)
 
 
 if __name__ == "__main__":

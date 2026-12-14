@@ -13,7 +13,8 @@ RESULTS_DIRECTORY = REPOSITORY / "results"
 
 SEED = 0  # of the model's initialisation
 BATCH_SIZE = 256
-LEARNING_RATE = 5e-4  # AdamW; every other optimiser setting is PyTorch's default (weight decay 0.01)
+LEARNING_RATE = 5e-4  # AdamW; every other optimiser setting is PyTorch's default
+WEIGHT_DECAY = 0.01  # PyTorch's default for AdamW
 EVALUATION_SEQUENCES = 2048  # the excess loss is measured on this many fixed sequences
 EVALUATION_SEED = 12345
 
