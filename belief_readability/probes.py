@@ -5,6 +5,8 @@ fitted on 80% of the sequences and scored by its R² on the other 20%.
                          (Artemy Kolchinsky's probing.py)
     affine probe         one map for all positions, least squares with a tiny fixed ridge penalty
     per-position probe   one such least-squares map for every position, one R² over all positions together
+    log-belief probe     a least-squares map onto the centred log belief, turned into a belief by a softmax; its R² is
+                         that of the belief. Shared or per position, like the two above
 
 R² = 1 - (sum of squared errors) / (sum of squared deviations of the test beliefs from their mean), both summed over the
 belief's coordinates (held_out_r_squared). The shared probe is scored by weighted_r2 in probing.py: the same formula, with
@@ -16,6 +18,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 from einops import rearrange
+from scipy.special import softmax
 
 from belief_readability.third_party.belief_state import probing
 from belief_readability.transformer import Transformer
@@ -86,10 +89,12 @@ def fit_affine_map(features: np.ndarray, beliefs: np.ndarray) -> tuple[np.ndarra
     feature_mean = features.mean(axis=0)
     belief_mean = beliefs.mean(axis=0)
     centred_features = features - feature_mean
-    centred_beliefs = beliefs - belief_mean
     gram = centred_features.T @ centred_features  # [feature, feature]
     penalty = RIDGE_PENALTY * np.trace(gram) / len(gram)
-    weights = np.linalg.solve(gram + penalty * np.eye(len(gram)), centred_features.T @ centred_beliefs)
+    # The beliefs need no centring here: the centred features sum to zero over the samples, so the beliefs' mean drops
+    # out of this product. Centring them would copy them, and the beliefs over thousands of dice take gigabytes.
+    features_times_beliefs = centred_features.T @ beliefs  # [feature, state]
+    weights = np.linalg.solve(gram + penalty * np.eye(len(gram)), features_times_beliefs)
     return feature_mean, belief_mean, weights
 
 
@@ -108,20 +113,27 @@ def held_out_r_squared(test_beliefs: np.ndarray, predictions: np.ndarray) -> flo
 
 def samples_of(values: np.ndarray, sequences: np.ndarray, kept: np.ndarray | None) -> np.ndarray:
     """values [sequence, position, coordinate] at the given sequences -> [sample, coordinate]; kept [sequence,
-    position] marks the samples to use (None: all)."""
-    samples = rearrange(values[sequences], "sequence position coordinate -> (sequence position) coordinate")
+    position] marks the samples to use (None: all). The samples are ordered by sequence, then by position.
+    E.g. sequences (0, 2), kept only at position 1 of sequence 0 and position 0 of sequence 2 -> values[0, 1] and
+    values[2, 0]."""
     if kept is None:
-        return samples
-    return samples[rearrange(kept[sequences], "sequence position -> (sequence position)")]
+        return rearrange(values[sequences], "sequence position coordinate -> (sequence position) coordinate")
+    # The kept samples are picked from `values` in one step, so that they are copied once. Picking the sequences
+    # first and the kept samples after would copy them twice, and the beliefs over thousands of dice take gigabytes.
+    place_in_sequences, position_of_sample = np.nonzero(kept[sequences])
+    sequence_of_sample = sequences[place_in_sequences]
+    return values[sequence_of_sample, position_of_sample]
 
 
 def least_squares_predictions(features: np.ndarray, beliefs: np.ndarray, fitting_sequences: np.ndarray,
-                              test_sequences: np.ndarray, map_per_position: bool,
-                              kept: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+                              test_sequences: np.ndarray, map_per_position: bool, kept: np.ndarray | None = None,
+                              log_beliefs: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Return held-out targets and predictions, pooled over positions. Fit one map or one map per position.
 
     features [sequence, position, feature], beliefs [sequence, position, state]; kept [sequence, position]: only these
-    samples are fitted and scored (None: all).
+    samples are fitted and scored (None: all). With log_beliefs [sequence, position, state] it is the log-belief probe:
+    the map is fitted onto the log beliefs minus their mean over the states, and a softmax turns its output into the
+    predicted belief.
     E.g. 31 positions -> one map fitted on all of them, or 31 maps that each see one position."""
     number_of_positions = features.shape[1]
     if map_per_position:
@@ -136,18 +148,27 @@ def least_squares_predictions(features: np.ndarray, beliefs: np.ndarray, fitting
         test_features = samples_of(features[:, positions], test_sequences, kept_here)
         if len(fitting_features) < 2 or len(test_features) == 0:
             continue
-        fitting_beliefs = samples_of(beliefs[:, positions], fitting_sequences, kept_here)
-        feature_mean, belief_mean, weights = fit_affine_map(fitting_features, fitting_beliefs)
-        test_predictions.append(belief_mean + (test_features - feature_mean) @ weights)
+        if log_beliefs is None:
+            fitting_targets = samples_of(beliefs[:, positions], fitting_sequences, kept_here)
+        else:
+            fitting_log_beliefs = samples_of(log_beliefs[:, positions], fitting_sequences, kept_here)
+            fitting_targets = fitting_log_beliefs - fitting_log_beliefs.mean(axis=-1, keepdims=True)
+        feature_mean, target_mean, weights = fit_affine_map(fitting_features, fitting_targets)
+        predictions = target_mean + (test_features - feature_mean) @ weights
+        if log_beliefs is not None:
+            predictions = softmax(predictions, axis=-1)
+        test_predictions.append(predictions)
         test_beliefs.append(samples_of(beliefs[:, positions], test_sequences, kept_here))
     return np.concatenate(test_beliefs), np.concatenate(test_predictions)
 
 
 def least_squares_probe_r_squared(features: np.ndarray, beliefs: np.ndarray, fitting_sequences: np.ndarray,
                                   test_sequences: np.ndarray, map_per_position: bool,
-                                  kept: np.ndarray | None = None) -> float | None:
+                                  kept: np.ndarray | None = None,
+                                  log_beliefs: np.ndarray | None = None) -> float | None:
+    """The R² of least_squares_predictions, over the test samples of all positions together."""
     targets, predictions = least_squares_predictions(features, beliefs, fitting_sequences, test_sequences,
-                                                      map_per_position, kept)
+                                                      map_per_position, kept, log_beliefs)
     return held_out_r_squared(targets, predictions)
 
 

@@ -21,11 +21,32 @@ import numpy as np
 import torch
 from torch.nn import functional
 
-from belief_readability.settings import BATCH_SIZE, LEARNING_RATE, NUMBER_OF_HEADS, NUMBER_OF_LAYERS, SEED
+from belief_readability.settings import (
+    BATCH_SIZE,
+    LEARNING_RATE,
+    NUMBER_OF_HEADS,
+    NUMBER_OF_LAYERS,
+    SEED,
+    WEIGHT_DECAY,
+)
 from belief_readability.transformer import Config, Transformer
 
 EVALUATION_CHUNK = 512
 LOSS_INTERVAL = 100  # every how many steps the training loss is written to metrics.jsonl
+
+DEFAULT_INITIALISATION = "default"  # TransformerLens's
+GPT2_INITIALISATION = "gpt2"
+GPT2_STANDARD_DEVIATION = 0.02
+
+
+@dataclass(frozen=True)
+class Optimisation:
+    """The settings that the control runs change, one at a time. The defaults are those of every other model.
+    batch_size and seed also decide which sequences a batch holds, so the experiment's `batch` function uses them."""
+    weight_decay: float = WEIGHT_DECAY
+    batch_size: int = BATCH_SIZE
+    initialisation: str = DEFAULT_INITIALISATION
+    seed: int = SEED  # of the model's initialisation and of the training batches
 
 
 @dataclass(frozen=True)
@@ -50,6 +71,7 @@ class TrainingTask:
     evaluation_inputs: np.ndarray
     evaluation_exact: np.ndarray
     description: dict  # further settings of the run, for config.json
+    optimisation: Optimisation = Optimisation()
 
 
 def log_spaced_steps(last_step: int, count: int) -> list[int]:
@@ -85,14 +107,15 @@ def choose_device() -> str:
     return "cpu"
 
 
-def transformer_config(width: int, context_length: int, vocabulary_size: int, rotary_positions: bool) -> dict:
+def transformer_config(width: int, context_length: int, vocabulary_size: int, rotary_positions: bool,
+                       number_of_layers: int = NUMBER_OF_LAYERS) -> dict:
     """Architecture and initialisation shared by the trained models.
     E.g. width 128 -> 4 layers, 4 heads of width 32, MLP width 512."""
     config = {
         "d_model": width,
         "d_head": width // NUMBER_OF_HEADS,
         "n_heads": NUMBER_OF_HEADS,
-        "n_layers": NUMBER_OF_LAYERS,
+        "n_layers": number_of_layers,
         "d_mlp": 4 * width,
         "act_fn": "relu",
         "normalization_type": "LN",
@@ -105,12 +128,46 @@ def transformer_config(width: int, context_length: int, vocabulary_size: int, ro
     return config
 
 
-def new_model(model_config: dict, device: str) -> Transformer:
-    return Transformer(Config(**model_config)).to(device)
+def initialise_like_gpt2(model: Transformer, seed: int) -> None:
+    """Draw all weight matrices again, normal with standard deviation 0.02. The two matrices of a block that write into
+    the residual stream (attention output W_O, MLP output W_out) get 0.02 / √(2 × number of layers), because 2 × number
+    of layers such outputs add up in it. E.g. 4 layers -> 0.02 / √8 = 0.0071. Biases stay 0, LayerNorm weights 1."""
+    random_generator = torch.Generator().manual_seed(seed)
+    residual_stream_writers = 2 * model.cfg.n_layers
+    for name, parameter in model.named_parameters():
+        matrix_name = name.split(".")[-1]
+        if not matrix_name.startswith("W_"):
+            continue
+        standard_deviation = GPT2_STANDARD_DEVIATION
+        if matrix_name in ["W_O", "W_out"]:
+            standard_deviation /= residual_stream_writers ** 0.5
+        standard_normal = torch.randn(parameter.shape, generator=random_generator)
+        parameter.data.copy_(standard_deviation * standard_normal)
 
 
-def new_optimizer(model: Transformer, *, fast: bool = True) -> torch.optim.AdamW:
-    return torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, fused=True if fast else None)
+def new_model(model_config: dict, device: str, optimisation: Optimisation | None = None) -> Transformer:
+    """The untrained model. Its seed is the one in model_config, or the one of the optimisation settings if given."""
+    if optimisation is None:
+        return Transformer(Config(**model_config)).to(device)
+    model = Transformer(Config(**{**model_config, "seed": optimisation.seed}))
+    if optimisation.initialisation == GPT2_INITIALISATION:
+        initialise_like_gpt2(model, optimisation.seed)
+    return model.to(device)
+
+
+def new_optimizer(model: Transformer, optimisation: Optimisation = Optimisation(), *,
+                  fast: bool = True) -> torch.optim.AdamW:
+    return torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, weight_decay=optimisation.weight_decay,
+                             fused=True if fast else None)
+
+
+def mean_divergence(exact: np.ndarray, log_predicted: np.ndarray) -> float:
+    """Mean over sequences and positions of KL(exact ‖ predicted), in nats per token; both [sequence, position, token].
+    E.g. exact (1, 0) and predicted (0.5, 0.5) everywhere -> log 2."""
+    positive = exact > 0
+    log_exact = np.log(np.where(positive, exact, 1.0))
+    kl_terms = np.where(positive, exact * (log_exact - log_predicted), 0.0)
+    return float(kl_terms.sum(axis=2).mean())
 
 
 def excess_loss(model: Callable[[torch.Tensor], torch.Tensor], inputs: np.ndarray, exact: np.ndarray,
@@ -121,11 +178,7 @@ def excess_loss(model: Callable[[torch.Tensor], torch.Tensor], inputs: np.ndarra
         for start in range(0, len(inputs), EVALUATION_CHUNK):
             logits = model(torch.tensor(inputs[start: start + EVALUATION_CHUNK], device=device))
             log_model_chunks.append(torch.log_softmax(logits.cpu().double(), dim=-1).numpy())
-    log_model = np.concatenate(log_model_chunks)
-    positive = exact > 0
-    log_exact = np.log(np.where(positive, exact, 1.0))
-    kl_terms = np.where(positive, exact * (log_exact - log_model), 0.0)
-    return float(kl_terms.sum(axis=2).mean())
+    return mean_divergence(exact, np.concatenate(log_model_chunks))
 
 
 def update_weights(model: Callable[[torch.Tensor], torch.Tensor], optimizer: torch.optim.Optimizer,
@@ -163,15 +216,15 @@ def train(task: TrainingTask, device: str, *, fast: bool = True) -> None:
     """Train the task's model from scratch. Refuses to write into a run folder that already exists."""
     schedule = task.schedule
     run_directory = task.run_directory
-    model = new_model(task.model_config, device)
-    optimizer = new_optimizer(model, fast=fast)
+    model = new_model(task.model_config, device, task.optimisation)
+    optimizer = new_optimizer(model, task.optimisation, fast=fast)
     forward = torch.compile(model, fullgraph=True) if fast else model
     (run_directory / "snapshots").mkdir(parents=True, exist_ok=False)
     (run_directory / "checkpoints").mkdir()
-    config = {**task.description, "seed": model.cfg.seed, "batch_size": BATCH_SIZE, "learning_rate": LEARNING_RATE,
-              "optimizer": "AdamW", "optimizer_defaults": optimizer.defaults, "model": task.model_config,
-              "schedule": vars(schedule), "fast": fast, "torch": str(torch.__version__), "device": device,
-              "precision": str(model.cfg.dtype)}
+    config = {**task.description, **vars(task.optimisation), "learning_rate": LEARNING_RATE, "optimizer": "AdamW",
+              "optimizer_defaults": optimizer.defaults,
+              "model": {**task.model_config, "seed": task.optimisation.seed}, "schedule": vars(schedule),
+              "fast": fast, "torch": str(torch.__version__), "device": device, "precision": str(model.cfg.dtype)}
     (run_directory / "config.json").write_text(json.dumps(config, indent=2, default=str))
     start_time = time.perf_counter()
     reason = f"reached {schedule.steps} steps"
@@ -215,6 +268,11 @@ def excess_losses_of(run_directory: Path) -> dict[int, float]:
 def saved_step_of(path: Path) -> int:
     """E.g. step_000100.pt -> 100."""
     return int(path.stem.removeprefix("step_"))
+
+
+def saved_steps(saved_models: Path) -> list[int]:
+    """The steps of the models saved in a run's snapshots or checkpoints folder; [] if there is no such folder."""
+    return sorted(saved_step_of(path) for path in saved_models.glob("step_*.pt"))
 
 
 def load_model(model_config: dict, saved_models: Path, step: int, device: str) -> Transformer:

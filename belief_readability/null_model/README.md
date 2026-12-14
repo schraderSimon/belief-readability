@@ -10,7 +10,11 @@ docstring of `null_model.py` defines both parts.
 
 α follows the **covariance rule** (`covariance_attention`): the token at m is hidden, and α[m, n] is proportional to the
 covariance between the next-token probabilities at n and their logarithms over the hidden token's exact posterior. All
-null-model numbers and figures use this rule.
+other null-model numbers and figures use this rule.
+
+Two simpler attention rules, also Artemy's, are options (`NullModel(..., attention=...)`): weights that halve with every
+position back (`geometric_attention`) and no attention (`own_position_attention`). `experiments/geometric_null.py` compares
+them with the covariance rule and the trained models.
 
 What we added:
 

@@ -52,7 +52,8 @@ The second command uses a separate directory so you can run both examples withou
 
 Interleaving readout collects activations once per model and input set. Both probes reuse them. At each position
 the least-squares fit solves for all generators together and scores each generator separately. The null model
-reuses the unchanged prefixes and re-filters only the affected generator after a bit flip.
+reuses the unchanged prefixes and re-filters only the affected generator after a bit flip. On the dice it reweights
+the belief of the unchanged history when a roll is replaced, so the sums over the K dice are taken once.
 
 The figures are drawn from the saved readouts in `figures/readouts`, so they need no training:
 
