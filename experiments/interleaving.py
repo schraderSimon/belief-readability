@@ -272,9 +272,10 @@ def read_snapshots(schedule_name: str, condition: Condition, last_only: bool) ->
 
 
 def null_model_of(condition: Condition, attention: np.ndarray | None = None,
-                  probability_floor: float = PROBABILITY_FLOOR) -> NullModel:
-    """From histories in the fixed order. Every token's alternative is the other bit of its generator. attention and
-    probability_floor: see NullModel."""
+                  probability_floor: float = PROBABILITY_FLOOR, injects_probabilities: bool = False,
+                  injects_before_first_block: bool = False) -> NullModel:
+    """From histories in the fixed order. Every token's alternative is the other bit of its generator. The options are
+    those of NullModel."""
     def next_token_of(inputs: np.ndarray) -> np.ndarray:
         return exact_next_token_of_inputs(condition, inputs)
 
@@ -283,7 +284,7 @@ def null_model_of(condition: Condition, attention: np.ndarray | None = None,
     letters = [[2 * generator, 2 * generator + 1] for generator in range(condition.number_of_generators)]
     alternatives = alternatives_by_generator(letters, condition.vocabulary_size)
     return NullModel(histories, next_token_of, alternatives, fixed_order_alternatives(condition, tokens), attention,
-                     probability_floor)
+                     probability_floor, injects_probabilities, injects_before_first_block)
 
 
 def read_null_model() -> None:

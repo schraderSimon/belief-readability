@@ -15,7 +15,8 @@ probabilities at n and their logarithms when the hidden token takes each letter 
 probability.
 
 Two simpler rules, also Artemy's, can be used instead: attention that decays geometrically with the distance
-(geometric_attention), and no attention at all (own_position_attention).
+(geometric_attention), and no attention at all (own_position_attention). Two more options change the injection: the
+probabilities themselves instead of their logs, and an injection before the first block too.
 
 Everything else (embeddings, LayerNorms, MLPs, biases) keeps its random network initialisation.
 
@@ -54,6 +55,11 @@ def centred_log_prediction(probabilities: np.ndarray, probability_floor: float =
     E.g. p = (1, 0), floor 1e-6 -> logs (0, -13.8), mean -6.9 -> q = (6.9, -6.9)."""
     logs = np.log(np.maximum(probabilities, probability_floor))
     return logs - logs.mean(axis=-1, keepdims=True)
+
+
+def centred_probabilities(probabilities: np.ndarray) -> np.ndarray:
+    """p minus its mean over the vocabulary (the last axis). E.g. p = (1, 0) -> (0.5, -0.5)."""
+    return probabilities - probabilities.mean(axis=-1, keepdims=True)
 
 
 def alternatives_by_generator(letters_of_generators: list[list[int]], vocabulary_size: int) -> np.ndarray:
@@ -161,18 +167,20 @@ def covariance_attention(histories: np.ndarray, next_token_of: NextTokenFunction
     return normalised_columns(covariance)
 
 
-def injection_matrices(model: Transformer, seed: int, history_predictions: np.ndarray) -> torch.Tensor:
-    """U [layer, model width, vocabulary]: standard normal entries, every layer but the first scaled so that the mean
-    length of U_l q over history_predictions (q [history, position, vocabulary]) is the mean length of an embedding.
-    Layer 0 is zero: nothing is added before the first block."""
+def injection_matrices(model: Transformer, seed: int, history_predictions: np.ndarray,
+                       before_first_block: bool = False) -> torch.Tensor:
+    """U [layer, model width, vocabulary]: standard normal entries, every layer scaled so that the mean length of U_l q
+    over history_predictions (q [history, position, vocabulary]) is the mean length of an embedding. Layer 0 is zero
+    unless before_first_block: nothing is added before the first block."""
     number_of_layers = model.cfg.n_layers
     embedding_length = model.embed.W_E.detach().cpu().double().norm(dim=-1).mean()
     random_generator = torch.Generator().manual_seed(INJECTION_SEED_OFFSET + seed)
     shape = (number_of_layers, model.cfg.d_model, model.cfg.d_vocab)
     matrices = torch.randn(shape, generator=random_generator, dtype=torch.float64)
-    matrices[0] = 0.0
+    first_injected_layer = 0 if before_first_block else 1
+    matrices[:first_injected_layer] = 0.0
     predictions = torch.from_numpy(history_predictions)
-    for layer in range(1, number_of_layers):
+    for layer in range(first_injected_layer, number_of_layers):
         injected = einsum(predictions, matrices[layer], "history position token, width token -> history position width")
         matrices[layer] *= embedding_length / injected.norm(dim=-1).mean()
     return matrices
@@ -189,7 +197,8 @@ class NullModel:
 
     histories, next_token_of and alternatives as covariance_attention takes them. attention [key, query]: used instead
     of the covariance rule (None: the covariance rule). probability_floor: the lowest probability in the injected
-    prediction; the covariance rule always uses PROBABILITY_FLOOR. E.g.
+    prediction; the covariance rule always uses PROBABILITY_FLOOR. injects_probabilities: inject the probabilities instead
+    of their logs (no floor needed). injects_before_first_block: see injection_matrices. E.g.
         null_model = NullModel(histories, next_token_of, alternatives)
         network = random_network(model_config, seed, device)
         fixed = null_model.fixed_attention(network, seed, null_model.predictions(inputs), device)
@@ -197,8 +206,11 @@ class NullModel:
 
     def __init__(self, histories: np.ndarray, next_token_of: NextTokenFunction, alternatives: np.ndarray,
                  after_change: AlternativePrediction | None = None, attention: np.ndarray | None = None,
-                 probability_floor: float = PROBABILITY_FLOOR):
+                 probability_floor: float = PROBABILITY_FLOOR, injects_probabilities: bool = False,
+                 injects_before_first_block: bool = False):
         self.next_token_of = next_token_of
+        self.injects_probabilities = injects_probabilities
+        self.injects_before_first_block = injects_before_first_block
         self.probability_floor = probability_floor
         if attention is None:
             attention = covariance_attention(histories, next_token_of, alternatives, after_change)
@@ -207,10 +219,14 @@ class NullModel:
 
     def predictions(self, inputs: np.ndarray) -> np.ndarray:
         """q [sequence, position, vocabulary] of model inputs [sequence, position]."""
-        return centred_log_prediction(self.next_token_of(inputs), self.probability_floor)
+        probabilities = self.next_token_of(inputs)
+        if self.injects_probabilities:
+            return centred_probabilities(probabilities)
+        return centred_log_prediction(probabilities, self.probability_floor)
 
     def fixed_attention(self, network: Transformer, seed: int, predictions: np.ndarray, device: str) -> FixedAttention:
         """Keep the predictions on the CPU until each batch of sequences is read."""
         weights = torch.as_tensor(self.attention.T, dtype=torch.float32, device=device)
-        injections = injection_matrices(network, seed, self.history_predictions).to(device=device, dtype=torch.float32)
+        matrices = injection_matrices(network, seed, self.history_predictions, self.injects_before_first_block)
+        injections = matrices.to(device=device, dtype=torch.float32)
         return FixedAttention(weights, (predictions, injections))

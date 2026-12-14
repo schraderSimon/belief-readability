@@ -144,13 +144,13 @@ class Transformer(nn.Module):
 
         Optional attention [query, key] replaces the learned attention in every head and layer.
         For the null model, injection pairs forecasts [batch, position, vocabulary] with their
-        projections [layer, width, vocabulary]. The first block sees only the input embeddings.
+        projections [layer, width, vocabulary]. A layer whose projection is zero gets no forecast.
         """
         x = F.embedding(inputs, self.embed.W_E)
         if self.pos_embed is not None:
             x = x + self.pos_embed.W_pos[:inputs.shape[1]]
         for layer, block in enumerate(self.blocks):
-            if injection is not None and layer > 0:
+            if injection is not None:
                 forecasts, matrices = injection
                 x = x + F.linear(forecasts, matrices[layer])
             x = block(x, attention)

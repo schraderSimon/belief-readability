@@ -4,6 +4,8 @@ distance, and no attention, next to the covariance rule and the trained models (
     uv run python -m experiments.geometric_null calibrate     which probe and positions reproduce his trained grid
     uv run python -m experiments.geometric_null grids         λ = 0, 0.03, 0.05, 0.1: trained model and three null models
     uv run python -m experiments.geometric_null floors        geometric null at λ = 0 with lower probability floors
+    uv run python -m experiments.geometric_null probabilities  the three null models with the probabilities injected instead
+                                                              of their logs, with and without an injection before block 1
     uv run python -m experiments.geometric_null bases         geometric null at λ = 0 and 0.1 with bases 1/4 and 3/4
 
 Everything runs on the CPU. Writes results/geometric_null/<readout>/<model>-lambda-<λ>.json: {"grids": one 3 x 3 grid per
@@ -70,19 +72,26 @@ READOUTS = [Readout(probe, first_position) for probe in [PER_POSITION_PROBE, SHA
 
 @dataclass(frozen=True)
 class NullVariant:
-    """One null model: its attention rule, the base of the geometric rule and the floor of the injected probabilities."""
+    """One null model: its attention rule, the base of the geometric rule, the floor of the injected probabilities, and
+    what is injected where."""
     rule: str
     base: float = 0.5
     probability_floor: float = PROBABILITY_FLOOR
+    injects_probabilities: bool = False
+    injects_before_first_block: bool = False
 
     @property
     def name(self) -> str:
-        """E.g. "covariance", "geometric", "geometric-base-0.25", "geometric-floor-1e-10"."""
+        """E.g. "covariance", "geometric-base-0.25", "geometric-floor-1e-10", "geometric-probabilities-every-block"."""
         name = self.rule.replace(" ", "-")
         if self.base != 0.5:
             name += f"-base-{self.base:g}"
         if self.probability_floor != PROBABILITY_FLOOR:
             name += f"-floor-{self.probability_floor:.0e}"
+        if self.injects_probabilities:
+            name += "-probabilities"
+        if self.injects_before_first_block:
+            name += "-every-block"
         return name
 
     def attention(self, number_of_positions: int) -> np.ndarray | None:
@@ -131,7 +140,8 @@ def read_null_variant(variant: NullVariant, strength: float, readout: Readout) -
         return
     condition = condition_of(strength)
     attention = variant.attention(condition.sequence_length)
-    null_model = null_model_of(condition, attention, variant.probability_floor)
+    null_model = null_model_of(condition, attention, variant.probability_floor, variant.injects_probabilities,
+                               variant.injects_before_first_block)
     data = ReadoutData(condition, readout.first_position)
     predictions = null_model.predictions(data.inputs[strength])
     grids = []
@@ -141,6 +151,13 @@ def read_null_variant(variant: NullVariant, strength: float, readout: Readout) -
         grids_of_probes = readout_grids(network, data, strength, [readout.probe], DEVICE, fixed)
         grids.append(grids_of_probes[readout.probe])
     save_grids(readout, variant.name, strength, grids)
+
+
+def read_probability_variants(strength: float) -> None:
+    for rule in [COVARIANCE, GEOMETRIC, OWN_POSITION]:
+        for injects_before_first_block in [False, True]:
+            variant = NullVariant(rule, injects_probabilities=True, injects_before_first_block=injects_before_first_block)
+            read_null_variant(variant, strength, PAPER_READOUT)
 
 
 def calibrate() -> None:
@@ -156,7 +173,7 @@ def calibrate() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["calibrate", "grids", "floors", "bases"])
+    parser.add_argument("command", choices=["calibrate", "grids", "floors", "bases", "probabilities"])
     command = parser.parse_args().command
     if command == "calibrate":
         calibrate()
@@ -168,6 +185,9 @@ def main() -> None:
     elif command == "floors":
         for probability_floor in [1e-6, 1e-10, 1e-14]:
             read_null_variant(NullVariant(GEOMETRIC, probability_floor=probability_floor), 0.0, PAPER_READOUT)
+    elif command == "probabilities":
+        for strength in STRENGTHS:
+            read_probability_variants(strength)
     else:
         for strength in [0.0, 0.1]:
             for base in [0.25, 0.75]:

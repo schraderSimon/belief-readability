@@ -2,8 +2,10 @@
 the covariance rule, with geometric attention, without attention). Same colours and scale as the interleaving figure.
 
 Reads results/geometric_null (made by experiments/geometric_null.py): rows of a grid = the process that speaks next,
-columns = the process whose belief is read; null models: mean over 5 random networks.
-Usage: python geometric_null_figure.py [output.png]
+columns = the process whose belief is read; null models: mean over 5 random networks. The argument says what the null
+models get: the log next-token probabilities (before every block but the first), or the probabilities before every block.
+Usage: python geometric_null_figure.py [logs | probabilities]; writes geometric_null.png or
+geometric_null_probabilities.png into results/geometric_null.
 """
 import json
 import sys
@@ -26,18 +28,22 @@ TITLE_OF_MODEL = {
 }
 
 
+SUFFIX_OF_INJECTION = {"logs": "", "probabilities": "-probabilities-every-block"}
+
+
 def grid_of(model_name, strength):
     path = RESULTS / READOUT / f"{model_name}-lambda-{strength}.json"
     return np.array(json.loads(path.read_text())["mean"])
 
 
-def draw():
+def draw(injection):
     figure, axes = plt.subplots(len(STRENGTHS), len(TITLE_OF_MODEL), figsize=(TEXT_WIDTH_IN, 5.9))
     figure.subplots_adjust(left=0.17, right=0.88, top=0.92, bottom=0.08, wspace=0.12, hspace=0.12)
     for row, strength in enumerate(STRENGTHS):
         for column, (model_name, title) in enumerate(TITLE_OF_MODEL.items()):
             ax = axes[row, column]
-            grid = grid_of(model_name, strength)
+            suffix = "" if model_name == "trained" else SUFFIX_OF_INJECTION[injection]
+            grid = grid_of(model_name + suffix, strength)
             image = ax.imshow(grid, cmap=VIRIDIS, vmin=0, vmax=1)
             for speaks_next in range(3):
                 for read in range(3):
@@ -68,4 +74,6 @@ def draw():
 
 if __name__ == "__main__":
     apply_style()
-    save(draw(), sys.argv[1] if len(sys.argv) > 1 else RESULTS / "geometric_null.png")
+    chosen_injection = sys.argv[1] if len(sys.argv) > 1 else "logs"
+    file_name = "geometric_null.png" if chosen_injection == "logs" else "geometric_null_probabilities.png"
+    save(draw(chosen_injection), RESULTS / file_name)
