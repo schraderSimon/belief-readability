@@ -4,6 +4,8 @@ the variance, as functions of K.
 Reads dice_figure_data.json (made by extract_figure_data.py). Final-layer residual stream; (a) held-out R² of an
 affine probe shared across positions 8-63, positions whose largest belief exceeds 0.99 left out; (b) principal
 components holding 95% of the variance (each position's mean removed). Null model: mean ± s.d. over 5 seeds.
+Open markers in (a): the same probe fitted and tested on sequences rolled with dice outside the pool, the target still
+the belief over the K dice (experiments/unseen_dice.py).
 Usage: python dice_figure.py [output.png]
 """
 import json
@@ -29,15 +31,20 @@ def as_array(values):
 
 def draw(data):
     belief, dims = data["belief_r_squared"], data["directions_95"]
-    fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(TEXT_WIDTH_IN, 2.5))
+    fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(TEXT_WIDTH_IN, 2.75))
 
     # (a) belief readability
     ax_a.plot(belief["K"], belief["trained_128"], "-o", color=WIDTH_COLOURS[128], ms=3, lw=1.5, zorder=3)
+    ax_a.plot(belief["K"], belief["trained_128_unseen_dice"], "--^", color=WIDTH_COLOURS[128], ms=4, lw=1,
+              markerfacecolor="white", zorder=4)
     for width in (256, 512):
         series = belief["widths"][str(width)]
         ax_a.plot(series["K"], series["r_squared"], "-s", color=WIDTH_COLOURS[width], ms=4, lw=1.3, zorder=3)
     null = belief["null_model"]
     ax_a.errorbar(null["K"], null["mean"], yerr=null["sd"], fmt="D", color=NULL_COLOUR, ms=4, capsize=2, lw=1, zorder=2)
+    null_unseen = belief["null_model_unseen_dice"]
+    ax_a.errorbar(null_unseen["K"], null_unseen["mean"], yerr=null_unseen["sd"], fmt="v", color=NULL_COLOUR, ms=5,
+                  markerfacecolor="white", capsize=2, lw=1, zorder=2)
     ax_a.plot(belief["K"], belief["untrained"], ":", color=UNTRAINED_COLOUR, lw=1.5, zorder=1)
     ax_a.plot(belief["K"], as_array(belief["counts_only"]), "--", color="black", lw=1, zorder=1)
     ax_a.set_xscale("log")
@@ -76,12 +83,16 @@ def draw(data):
                Line2D([], [], color=WIDTH_COLOURS[512], marker="s", ms=4, lw=1.3, label="trained, width 512"),
                Line2D([], [], color=NULL_COLOUR, marker="D", ms=4, lw=0, label="null model"),
                Line2D([], [], color=UNTRAINED_COLOUR, ls=":", lw=1.5, label="untrained"),
-               Line2D([], [], color="black", ls="--", lw=1, label="counts only (a) / exact log belief (b)")]
+               Line2D([], [], color="black", ls="--", lw=1, label="counts only (a) / exact log belief (b)"),
+               Line2D([], [], color=WIDTH_COLOURS[128], marker="^", ms=4, lw=1, ls="--", markerfacecolor="white",
+                      label="width 128, unseen dice (a)"),
+               Line2D([], [], color=NULL_COLOUR, marker="v", ms=5, lw=0, markerfacecolor="white",
+                      label="null model, unseen dice (a)")]
     fig.legend(handles=handles, loc="lower center", ncol=3, frameon=False, fontsize=9, bbox_to_anchor=(0.5, -0.02),
                handlelength=2)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        fig.tight_layout(pad=0.3, rect=[0, 0.17, 1, 1], w_pad=1.5)
+        fig.tight_layout(pad=0.3, rect=[0, 0.24, 1, 1], w_pad=1.5)
     fig.canvas.draw()
     to_figure = fig.transFigure.inverted()
     for ax, letter in ((ax_a, "a"), (ax_b, "b")):

@@ -1,0 +1,24 @@
+{
+ "number of dice": 500,
+ "fraction dropped": {
+  "training dice": 0.0004821428571428754,
+  "unseen dice": 0.0
+ },
+ "belief R²": {
+  "trained": {
+   "fit and test on training dice": 0.5888970611450448,
+   "fit and test on unseen dice": 0.5607244479444974,
+   "fit on training dice, test on unseen dice": 0.5780094363710815
+  },
+  "untrained": {
+   "fit and test on training dice": 0.1603926216080913,
+   "fit and test on unseen dice": 0.17606061391375238,
+   "fit on training dice, test on unseen dice": 0.16555436335326634
+  },
+  "counts only": {
+   "fit and test on training dice": 0.06647302417389478,
+   "fit and test on unseen dice": 0.07457864164819672,
+   "fit on training dice, test on unseen dice": 0.07087316000689603
+  }
+ }
+}

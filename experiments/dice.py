@@ -221,13 +221,18 @@ def task_of(condition: Condition) -> TrainingTask:
 
 class ReadoutData:
     """The readout sequences of a process. counts and belief are at READOUT_POSITIONS; belief, log_belief and kept (the
-    samples the belief probe uses [sequence, position]) are None for K = ∞."""
+    samples the belief probe uses [sequence, position]) are None for K = ∞.
 
-    def __init__(self, number_of_dice: int | None):
-        rolls = sample_rolls(number_of_dice, READOUT_SEQUENCES, [READOUT_SEED, SEED_OF_DICE_COUNT[number_of_dice]])
+    rolls [sequence, roll]: the sequences to read (None: 2000 new sequences rolled with the K dice). The belief is over
+    the K dice whatever die the rolls come from, so rolls of other dice give the belief of a learner who assumes that
+    the die is one of the K (experiments/unseen_dice.py)."""
+
+    def __init__(self, number_of_dice: int | None, rolls: np.ndarray | None = None):
+        if rolls is None:
+            rolls = sample_rolls(number_of_dice, READOUT_SEQUENCES, [READOUT_SEED, SEED_OF_DICE_COUNT[number_of_dice]])
         self.inputs = model_inputs(rolls)
         self.counts = counts_seen(rolls)[:, READOUT_POSITIONS]
-        self.fitting_sequences, self.test_sequences = split_sequences(READOUT_SEQUENCES)
+        self.fitting_sequences, self.test_sequences = split_sequences(len(rolls))
         self.log_belief = None
         self.belief = None
         self.kept = None

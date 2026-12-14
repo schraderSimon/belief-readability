@@ -4,6 +4,7 @@ Sources: the readouts that the experiments write, in the same folders as in `res
     interleaving/<schedule>/<model>/step_<last step>.json    per-position-probe R² of the trained models
     dice/<model>.json                                        belief R² and directions of the trained models
     null_model/interleaving.json, null_model/dice.json       the null model, covariance rule, 5 seeds
+    unseen_dice/<model>.json                                 belief R² on sequences rolled with dice outside the pool
 The saved readouts are in figures/readouts.
 
 Usage: python figures/extract_figure_data.py [folder of the readouts, e.g. results]
@@ -19,6 +20,7 @@ HERE = Path(__file__).parent
 NULL_RULE = "covariance rule"
 DICE_COUNTS = [2, 4, 5, 6, 7, 8, 9, 10, 20, 50, 100, 200, 500, 1000]
 WIDER_MODELS = {256: [100, 500, 1000], 512: [100, 500, 1000]}  # width: numbers of dice
+FIT_AND_TEST_ON_UNSEEN_DICE = "fit and test on unseen dice"  # the probe's name in experiments/unseen_dice.py
 
 # (panel title, name of the model, its readouts, the λ it is told)
 TRAINED_PANELS = [
@@ -61,6 +63,20 @@ def null_model_summary(readouts: Path, quantity: str) -> dict:
             "sd": [float(np.std(of_seeds)) for of_seeds in values]}
 
 
+def unseen_dice_scores(readouts: Path, model: str) -> dict[str, float]:
+    """{reader: belief R² of the probe that is fitted and tested on unseen dice} of one model's file."""
+    scores_of_readers = json.loads((readouts / "unseen_dice" / f"{model}.json").read_text())["belief R²"]
+    return {reader: float(scores[FIT_AND_TEST_ON_UNSEEN_DICE]) for reader, scores in scores_of_readers.items()}
+
+
+def null_model_summary_on_unseen_dice(readouts: Path, dice_counts: list[int]) -> dict:
+    """The mean and the standard deviation over the seeds, per number of dice."""
+    values = [list(unseen_dice_scores(readouts, f"null-model-K-{dice_count}").values()) for dice_count in dice_counts]
+    return {"rule": NULL_RULE, "K": dice_counts,
+            "mean": [float(np.mean(of_seeds)) for of_seeds in values],
+            "sd": [float(np.std(of_seeds)) for of_seeds in values]}
+
+
 def dice_data(readouts: Path) -> dict:
     def values(source: str, quantity: str, models: list[str]) -> list[float]:
         """source: "trained", "untrained", "counts only" or "exact log belief"."""
@@ -88,6 +104,9 @@ def dice_data(readouts: Path) -> dict:
         belief["widths"][str(width)] = {"K": dice_counts, "r_squared": values("trained", "belief R²", wider_models)}
         directions["widths"][str(width)] = {"K": dice_counts, "directions": values("trained", "directions", wider_models)}
     belief["null_model"] = null_model_summary(readouts, "belief R²")
+    belief["trained_128_unseen_dice"] = [unseen_dice_scores(readouts, f"K-{dice_count}-seed-0")["trained"]
+                                         for dice_count in DICE_COUNTS]
+    belief["null_model_unseen_dice"] = null_model_summary_on_unseen_dice(readouts, belief["null_model"]["K"])
     directions["null_model"] = null_model_summary(readouts, "directions")
     return {"belief_r_squared": belief, "directions_95": directions}
 
