@@ -71,6 +71,7 @@ from belief_readability.processes.interleaving import (
 from belief_readability.settings import (
     EVALUATION_SEED,
     EVALUATION_SEQUENCES,
+    NUMBER_OF_LAYERS,
     RESULTS_DIRECTORY,
     RUNS_DIRECTORY,
 )
@@ -90,8 +91,8 @@ from belief_readability.training import (
 from belief_readability.transformer import Transformer
 
 # 100k steps: λ = 0, 0.001, 0.01, 0.1 with rotary and learned positions (width 128), λ = 0 and 0.1 at widths 64 and 256,
-# and the announced model. 300k steps: λ = 0.1 at several widths, λ = 0.03 and 0.05, and λ = 0.5
-# with 3 generators.
+# the announced model, and one-layer models with λ = 0, 0.03, 0.1, 0.5. 300k steps: λ = 0.1 at several widths, λ = 0.03
+# and 0.05, and λ = 0.5 with 3 generators.
 SCHEDULES = {
     "big-run": Schedule(
         steps=100_000,
@@ -118,18 +119,23 @@ PER_POSITION_PROBE = "per position"
 
 @dataclass(frozen=True)
 class Condition(Interleaving):
-    """One trained model: the process it is trained on, its width, its kind of positions and its training settings."""
+    """One trained model: the process it is trained on, its width, its kind of positions, its training settings and its
+    number of layers."""
     width: int = 128
     rotary_positions: bool = True
     optimisation: Optimisation = Optimisation()
+    number_of_layers: int = NUMBER_OF_LAYERS
 
     @property
     def name(self) -> str:
         """E.g. "n3-lambda-0.01-width-128-rope", "n6-lambda-0-width-128-learned", "n3-announced-width-128-rope"; with
-        weight decay 0 "n3-lambda-0-width-128-rope-weight-decay-0". The seed is not part of the name."""
+        weight decay 0 "n3-lambda-0-width-128-rope-weight-decay-0"; with one layer "n3-lambda-0-width-128-rope-layers-1".
+        The seed is not part of the name."""
         strength_part = "announced" if self.announced else f"lambda-{self.strength:g}"
         positions_part = "rope" if self.rotary_positions else "learned"
         name = f"n{self.number_of_generators}-{strength_part}-width-{self.width}-{positions_part}"
+        if self.number_of_layers != NUMBER_OF_LAYERS:
+            name += f"-layers-{self.number_of_layers}"
         defaults = Optimisation()
         if self.optimisation.weight_decay != defaults.weight_decay:
             name += f"-weight-decay-{self.optimisation.weight_decay:g}"
@@ -141,14 +147,15 @@ class Condition(Interleaving):
 
     @property
     def model_config(self) -> dict:
-        return transformer_config(self.width, self.sequence_length, self.vocabulary_size, self.rotary_positions)
+        return transformer_config(self.width, self.sequence_length, self.vocabulary_size, self.rotary_positions,
+                                  self.number_of_layers)
 
 
 NULL_MODEL_CONDITION = Condition(number_of_generators=3, strength=0.1)  # the null model of the interleaving figure
 
 
 def conditions_of(schedule_name: str) -> list[Condition]:
-    """The models trained with a schedule: 25 for "big-run", 10 for "big-run-long"."""
+    """The models trained with a schedule: 29 for "big-run", 10 for "big-run-long"."""
     if schedule_name == "big-run-long":
         conditions = [Condition(3, 0.1, width) for width in [64, 128, 256]]
         conditions += [Condition(6, 0.1, width) for width in [128, 256]]
@@ -167,6 +174,8 @@ def conditions_of(schedule_name: str) -> list[Condition]:
             for strength in [0.0, 0.1]:
                 conditions.append(Condition(number_of_generators, strength, width))
     conditions.append(Condition(3, None))
+    for strength in [0.0, 0.03, 0.1, 0.5]:
+        conditions.append(Condition(3, strength, number_of_layers=1))
     return conditions
 
 

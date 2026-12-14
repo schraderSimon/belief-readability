@@ -150,7 +150,7 @@ def test_exact_next_token_needs_only_the_model_inputs(condition):
 
 def test_the_models():
     names = [condition.name for condition in conditions_of("big-run")]
-    assert len(set(names)) == 25
+    assert len(set(names)) == 29
     assert "n6-lambda-0.001-width-128-learned" in names
     assert "n3-announced-width-128-rope" in names
     long_names = [condition.name for condition in conditions_of("big-run-long")]
@@ -199,6 +199,8 @@ def test_control_runs_change_only_the_named_setting():
     for changed in [Optimisation(weight_decay=0.0), Optimisation(initialisation=GPT2_INITIALISATION)]:
         conditions.append(replace(default, optimisation=changed))
     assert default.name == "n3-lambda-0.1-width-128-rope"
+    one_layer = condition_named("big-run", "n3-lambda-0.1-width-128-rope-layers-1")
+    assert one_layer.model_config == {**default.model_config, "n_layers": 1}
     assert len({run_directory_of("big-run", condition) for condition in conditions}) == 5
     assert len({readouts_directory_of("big-run", condition) for condition in conditions}) == 5
 

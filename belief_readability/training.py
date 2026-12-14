@@ -107,14 +107,15 @@ def choose_device() -> str:
     return "cpu"
 
 
-def transformer_config(width: int, context_length: int, vocabulary_size: int, rotary_positions: bool) -> dict:
+def transformer_config(width: int, context_length: int, vocabulary_size: int, rotary_positions: bool,
+                       number_of_layers: int = NUMBER_OF_LAYERS) -> dict:
     """Architecture and initialisation shared by the trained models.
     E.g. width 128 -> 4 layers, 4 heads of width 32, MLP width 512."""
     config = {
         "d_model": width,
         "d_head": width // NUMBER_OF_HEADS,
         "n_heads": NUMBER_OF_HEADS,
-        "n_layers": NUMBER_OF_LAYERS,
+        "n_layers": number_of_layers,
         "d_mlp": 4 * width,
         "act_fn": "relu",
         "normalization_type": "LN",
