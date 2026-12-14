@@ -1,6 +1,7 @@
 """The dice process: at the start of a sequence one of K dice is picked uniformly and then rolled 64 times.
 
-The K dice are the first K of a fixed pool of 1000, drawn once from a Dirichlet distribution with all six parameters 3.
+The K dice are the first K of a fixed pool of 5000, drawn once from a Dirichlet distribution with all six parameters 3.
+The first dice do not depend on the size of the pool.
 For K = ∞ every sequence gets a new die from the same distribution. The rolls are tokens 0-5; the model reads a
 beginning token (6) and the first 63 rolls, so at input position p it has seen p rolls and predicts the next one.
 
@@ -10,13 +11,15 @@ Exact prediction after the face counts c (n rolls):
 E.g. two dice, (0.5, 0.1, 0.1, 0.1, 0.1, 0.1) and a fair one: after one roll of face 0 the belief is (0.75, 0.25).
 """
 
+from functools import cache
+
 import numpy as np
 from einops import einsum
 from scipy.special import logsumexp
 
 FACES = 6
 DIRICHLET_CONCENTRATION = 3.0  # all six parameters of the Dirichlet distribution the dice are drawn from
-POOL_SIZE = 1000
+POOL_SIZE = 5000
 POOL_SEED = 0
 ROLLS = 64
 BEGINNING_TOKEN = FACES
@@ -24,10 +27,14 @@ VOCABULARY_SIZE = FACES + 1
 INFINITELY_MANY = None  # K = ∞: a new die for every sequence
 
 
+@cache
 def dice_pool() -> np.ndarray:
-    """The 1000 dice [die, face], each a distribution over the six faces."""
+    """The 5000 dice [die, face], each a distribution over the six faces. Drawn once and then kept, read-only, because
+    every training batch needs it."""
     concentration = np.full(FACES, DIRICHLET_CONCENTRATION)
-    return np.random.default_rng(POOL_SEED).dirichlet(concentration, size=POOL_SIZE)
+    dice = np.random.default_rng(POOL_SEED).dirichlet(concentration, size=POOL_SIZE)
+    dice.flags.writeable = False
+    return dice
 
 
 def sample_rolls(number_of_dice: int | None, number_of_sequences: int, seed: int | list[int]) -> np.ndarray:

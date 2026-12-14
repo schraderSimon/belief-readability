@@ -5,6 +5,8 @@ fitted on 80% of the sequences and scored by its R² on the other 20%.
                          (Artemy Kolchinsky's probing.py)
     affine probe         one map for all positions, least squares with a tiny fixed ridge penalty
     per-position probe   one such least-squares map for every position, one R² over all positions together
+    log-belief probe     a least-squares map onto the centred log belief, turned into a belief by a softmax; its R² is
+                         that of the belief. Shared or per position, like the two above
 
 R² = 1 - (sum of squared errors) / (sum of squared deviations of the test beliefs from their mean), both summed over the
 belief's coordinates (held_out_r_squared). The shared probe is scored by weighted_r2 in probing.py: the same formula, with
@@ -16,6 +18,7 @@ from collections.abc import Callable
 import numpy as np
 import torch
 from einops import rearrange
+from scipy.special import softmax
 from transformer_lens import HookedTransformer
 
 from belief_readability.settings import FINAL_RESIDUAL_STREAM
@@ -107,12 +110,15 @@ def samples_of(values: np.ndarray, sequences: np.ndarray, kept: np.ndarray | Non
 
 def least_squares_probe_r_squared(features: np.ndarray, beliefs: np.ndarray, fitting_sequences: np.ndarray,
                                   test_sequences: np.ndarray, map_per_position: bool,
-                                  kept: np.ndarray | None = None) -> float | None:
+                                  kept: np.ndarray | None = None,
+                                  log_beliefs: np.ndarray | None = None) -> float | None:
     """One least-squares map for all positions (the affine probe) or one for every position (the per-position probe).
     Either way the test samples of all positions together give one R².
 
     features [sequence, position, feature], beliefs [sequence, position, state]; kept [sequence, position]: only these
-    samples are fitted and scored (None: all).
+    samples are fitted and scored (None: all). With log_beliefs [sequence, position, state] it is the log-belief probe:
+    the map is fitted onto the log beliefs minus their mean over the states, and a softmax turns its output into the
+    predicted belief.
     E.g. 31 positions -> one map fitted on all of them, or 31 maps that each see one position."""
     number_of_positions = features.shape[1]
     if map_per_position:
@@ -127,9 +133,16 @@ def least_squares_probe_r_squared(features: np.ndarray, beliefs: np.ndarray, fit
         test_features = samples_of(features[:, positions], test_sequences, kept_here)
         if len(fitting_features) < 2 or len(test_features) == 0:
             continue
-        fitting_beliefs = samples_of(beliefs[:, positions], fitting_sequences, kept_here)
-        feature_mean, belief_mean, weights = fit_affine_map(fitting_features, fitting_beliefs)
-        test_predictions.append(belief_mean + (test_features - feature_mean) @ weights)
+        if log_beliefs is None:
+            fitting_targets = samples_of(beliefs[:, positions], fitting_sequences, kept_here)
+        else:
+            fitting_log_beliefs = samples_of(log_beliefs[:, positions], fitting_sequences, kept_here)
+            fitting_targets = fitting_log_beliefs - fitting_log_beliefs.mean(axis=-1, keepdims=True)
+        feature_mean, target_mean, weights = fit_affine_map(fitting_features, fitting_targets)
+        predictions = target_mean + (test_features - feature_mean) @ weights
+        if log_beliefs is not None:
+            predictions = softmax(predictions, axis=-1)
+        test_predictions.append(predictions)
         test_beliefs.append(samples_of(beliefs[:, positions], test_sequences, kept_here))
     return held_out_r_squared(np.concatenate(test_beliefs), np.concatenate(test_predictions))
 

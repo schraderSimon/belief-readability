@@ -150,6 +150,15 @@ def new_optimizer(model: HookedTransformer, optimisation: Optimisation = Optimis
     return torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, weight_decay=optimisation.weight_decay)
 
 
+def mean_divergence(exact: np.ndarray, log_predicted: np.ndarray) -> float:
+    """Mean over sequences and positions of KL(exact ‖ predicted), in nats per token; both [sequence, position, token].
+    E.g. exact (1, 0) and predicted (0.5, 0.5) everywhere -> log 2."""
+    positive = exact > 0
+    log_exact = np.log(np.where(positive, exact, 1.0))
+    kl_terms = np.where(positive, exact * (log_exact - log_predicted), 0.0)
+    return float(kl_terms.sum(axis=2).mean())
+
+
 def excess_loss(model: Callable[[torch.Tensor], torch.Tensor], inputs: np.ndarray, exact: np.ndarray,
                 device: str) -> float:
     """Mean over sequences and positions of KL(exact next-token distribution ‖ model), in nats per token."""
@@ -158,11 +167,7 @@ def excess_loss(model: Callable[[torch.Tensor], torch.Tensor], inputs: np.ndarra
         for start in range(0, len(inputs), EVALUATION_CHUNK):
             logits = model(torch.tensor(inputs[start: start + EVALUATION_CHUNK], device=device))
             log_model_chunks.append(torch.log_softmax(logits.cpu().double(), dim=-1).numpy())
-    log_model = np.concatenate(log_model_chunks)
-    positive = exact > 0
-    log_exact = np.log(np.where(positive, exact, 1.0))
-    kl_terms = np.where(positive, exact * (log_exact - log_model), 0.0)
-    return float(kl_terms.sum(axis=2).mean())
+    return mean_divergence(exact, np.concatenate(log_model_chunks))
 
 
 def update_weights(model: Callable[[torch.Tensor], torch.Tensor], optimizer: torch.optim.Optimizer,
@@ -250,6 +255,11 @@ def excess_losses_of(run_directory: Path) -> dict[int, float]:
 def saved_step_of(path: Path) -> int:
     """E.g. step_000100.pt -> 100."""
     return int(path.stem.removeprefix("step_"))
+
+
+def saved_steps(saved_models: Path) -> list[int]:
+    """The steps of the models saved in a run's snapshots or checkpoints folder; [] if there is no such folder."""
+    return sorted(saved_step_of(path) for path in saved_models.glob("step_*.pt"))
 
 
 def load_model(model_config: dict, saved_models: Path, step: int, device: str) -> HookedTransformer:
