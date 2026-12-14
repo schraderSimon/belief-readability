@@ -33,6 +33,7 @@ from belief_readability.settings import BATCH_SIZE, EVALUATION_SEED, RESULTS_DIR
 from belief_readability.training import (
     Schedule,
     TrainingTask,
+    add_fast_option,
     choose_device,
     every,
     load_model,
@@ -100,9 +101,10 @@ def read_models() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["train", "readout"])
+    add_fast_option(parser)
     arguments = parser.parse_args()
     if arguments.command == "train":
-        train(training_task(), choose_device())
+        train(training_task(), choose_device(), fast=arguments.fast)
     else:
         read_models()
 

@@ -11,15 +11,14 @@ belief's coordinates (held_out_r_squared). The shared probe is scored by weighte
 a rounding of its own.
 """
 
-from collections.abc import Callable
+from dataclasses import dataclass
 
 import numpy as np
 import torch
 from einops import rearrange
-from transformer_lens import HookedTransformer
 
-from belief_readability.settings import FINAL_RESIDUAL_STREAM
 from belief_readability.third_party.belief_state import probing
+from belief_readability.transformer import Transformer
 
 RIDGE_PENALTY = 1e-8  # of the least-squares maps, as a fraction of the features' mean variance
 CONSTANT_BELIEF_TOLERANCE = 1e-9  # R² is undefined if the test beliefs deviate less than this from their mean
@@ -28,24 +27,35 @@ PROBE_TEST_FRACTION = 0.2
 VARIANCE_SHARE = 0.95  # of the residual stream that "directions used" counts
 FORWARD_CHUNK = 500  # sequences per forward pass
 
-Hooks = list[tuple[str, Callable]]  # (name of a TransformerLens hook, function)
+
+@dataclass(frozen=True)
+class FixedAttention:
+    """One attention pattern for every layer, optionally with the null model's predictions and projections."""
+    weights: torch.Tensor  # [query, key]
+    injection: tuple[np.ndarray, torch.Tensor] | None = None
 
 
-def activations(model: HookedTransformer, inputs: np.ndarray, hook_name: str, positions: np.ndarray, device: str,
-                hooks_of_sequences: Callable[[slice], Hooks] | None = None) -> np.ndarray:
-    """The activation `hook_name` at `positions`: [sequence, position, feature], float64. inputs [sequence, position].
-    hooks_of_sequences(slice of the sequences) -> the TransformerLens hooks to run those sequences with (the null model
-    replaces its attention and adds its injection this way); None for the model as it is."""
-    chunks = []
-    with torch.no_grad():
-        for start in range(0, len(inputs), FORWARD_CHUNK):
-            sequences = slice(start, start + FORWARD_CHUNK)
-            forward_hooks = [] if hooks_of_sequences is None else hooks_of_sequences(sequences)
-            with model.hooks(fwd_hooks=forward_hooks):
-                _, cache = model.run_with_cache(torch.tensor(inputs[sequences], device=device),
-                                                names_filter=hook_name)
-            chunks.append(cache[hook_name][:, positions].cpu().double().numpy())
-    return np.concatenate(chunks)
+@torch.no_grad()
+def activations(model: Transformer, inputs: np.ndarray, positions: np.ndarray | slice, device: str,
+                fixed: FixedAttention | None = None, *, dtype=np.float64) -> np.ndarray:
+    """Final residual stream at the requested positions [sequence, position, feature].
+    Store all positions in float32 when several probes reuse them, converting each subset to float64 before fitting.
+    """
+    if not len(inputs):
+        raise ValueError("At least one input sequence is required")
+    attention = None if fixed is None else fixed.weights
+    for start in range(0, len(inputs), FORWARD_CHUNK):
+        sequences = slice(start, start + FORWARD_CHUNK)
+        tokens = torch.as_tensor(inputs[sequences], device=device)
+        injection = None
+        if fixed is not None and fixed.injection is not None:
+            predictions, matrices = fixed.injection
+            injection = (torch.as_tensor(predictions[sequences], dtype=matrices.dtype, device=device), matrices)
+        chunk = model.residual(tokens, attention, injection)[:, positions].cpu().numpy()
+        if start == 0:
+            output = np.empty((len(inputs), *chunk.shape[1:]), dtype=dtype)
+        output[sequences] = chunk
+    return output
 
 
 def positions_before(generator: int, number_of_generators: int, first_round: int,
@@ -105,11 +115,10 @@ def samples_of(values: np.ndarray, sequences: np.ndarray, kept: np.ndarray | Non
     return samples[rearrange(kept[sequences], "sequence position -> (sequence position)")]
 
 
-def least_squares_probe_r_squared(features: np.ndarray, beliefs: np.ndarray, fitting_sequences: np.ndarray,
-                                  test_sequences: np.ndarray, map_per_position: bool,
-                                  kept: np.ndarray | None = None) -> float | None:
-    """One least-squares map for all positions (the affine probe) or one for every position (the per-position probe).
-    Either way the test samples of all positions together give one R².
+def least_squares_predictions(features: np.ndarray, beliefs: np.ndarray, fitting_sequences: np.ndarray,
+                              test_sequences: np.ndarray, map_per_position: bool,
+                              kept: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Return held-out targets and predictions, pooled over positions. Fit one map or one map per position.
 
     features [sequence, position, feature], beliefs [sequence, position, state]; kept [sequence, position]: only these
     samples are fitted and scored (None: all).
@@ -131,10 +140,18 @@ def least_squares_probe_r_squared(features: np.ndarray, beliefs: np.ndarray, fit
         feature_mean, belief_mean, weights = fit_affine_map(fitting_features, fitting_beliefs)
         test_predictions.append(belief_mean + (test_features - feature_mean) @ weights)
         test_beliefs.append(samples_of(beliefs[:, positions], test_sequences, kept_here))
-    return held_out_r_squared(np.concatenate(test_beliefs), np.concatenate(test_predictions))
+    return np.concatenate(test_beliefs), np.concatenate(test_predictions)
 
 
-def affine_probe_grid(model: HookedTransformer, inputs: np.ndarray, beliefs: np.ndarray, first_round: int,
+def least_squares_probe_r_squared(features: np.ndarray, beliefs: np.ndarray, fitting_sequences: np.ndarray,
+                                  test_sequences: np.ndarray, map_per_position: bool,
+                                  kept: np.ndarray | None = None) -> float | None:
+    targets, predictions = least_squares_predictions(features, beliefs, fitting_sequences, test_sequences,
+                                                      map_per_position, kept)
+    return held_out_r_squared(targets, predictions)
+
+
+def affine_probe_grid(model: Transformer, inputs: np.ndarray, beliefs: np.ndarray, first_round: int,
                       device: str) -> np.ndarray:
     """R² [generator that comes next, generator read] of the affine probe on the final-layer residual stream, one probe
     for every class of positions. inputs [sequence, position] in the fixed order; beliefs [sequence, position,
@@ -144,7 +161,7 @@ def affine_probe_grid(model: HookedTransformer, inputs: np.ndarray, beliefs: np.
     grid = np.empty((number_of_generators, number_of_generators))
     for position_class in range(number_of_generators):
         positions = positions_before(position_class, number_of_generators, first_round, number_of_positions)
-        features = activations(model, inputs, FINAL_RESIDUAL_STREAM, positions, device)
+        features = activations(model, inputs, positions, device)
         for generator in range(number_of_generators):
             grid[position_class, generator] = least_squares_probe_r_squared(
                 features, beliefs[:, positions, generator], fitting_sequences, test_sequences, map_per_position=False)

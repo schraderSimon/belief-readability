@@ -15,7 +15,9 @@ The exact next-token distribution is P(generator g emits next | the generators s
 exact distribution of g's next bit given g's bits so far.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cache
 
 import numpy as np
 import torch
@@ -64,22 +66,36 @@ class Interleaving:
         return ANNOUNCED_STRENGTHS if self.announced else [self.strength]
 
 
+@cache
 def transition_tensor() -> torch.Tensor:
-    """MRRXOR's T[bit, state, next state] = P(emit bit, move to next state | state)."""
+    """Shared MRRXOR transition tensor [bit, state, next state]. Treat it as read-only."""
     return mrrxor.transition_tensor(EPSILON)
 
 
+@cache
 def next_bit_given_state() -> np.ndarray:
     """P(bit | state) [bit, state]."""
-    return transition_tensor().sum(dim=2).numpy()
+    probabilities = transition_tensor().sum(dim=2).numpy()
+    probabilities.setflags(write=False)
+    return probabilities
+
+
+@cache
+def _sampling_cdfs() -> tuple[np.ndarray, np.ndarray]:
+    """The same two inverse-CDF tables as mrrxor.sample, independent of the batch seed."""
+    transition = transition_tensor()
+    joint = transition.permute(1, 0, 2).flatten(1)
+    initial = mrrxor.stationary_distribution(transition)
+    return joint.cumsum(1)[:, :-1].contiguous().numpy(), initial.cumsum(0)[:-1].numpy()
 
 
 def sample_bits(number_of_generators: int, number_of_sequences: int, seed: int) -> np.ndarray:
     """bits[generator, sequence, round], every generator from its stationary distribution."""
     random_generator = torch.Generator().manual_seed(seed)
     number_of_samples = number_of_generators * number_of_sequences
-    bits = mrrxor.sample(transition_tensor(), number_of_samples, ROUNDS, random_generator)
-    return rearrange(bits.numpy(), "(generator sequence) round -> generator sequence round",
+    uniforms = torch.rand(number_of_samples, ROUNDS + 1, dtype=torch.float64, generator=random_generator)
+    bits = mrrxor._sample(*_sampling_cdfs(), uniforms.numpy())
+    return rearrange(bits, "(generator sequence) round -> generator sequence round",
                      generator=number_of_generators)
 
 
@@ -190,6 +206,41 @@ def exact_next_token_of_inputs(process: Interleaving, inputs: np.ndarray) -> np.
     missing_generator = sum(range(number_of_generators)) - shown_in_last_round.sum(axis=1)
     tokens = np.concatenate([inputs[:, 1:], 2 * missing_generator[:, None]], axis=1)
     return exact_next_token(process, tokens, np.full(len(inputs), process.strength))
+
+
+def fixed_order_alternatives(process: Interleaving, tokens: np.ndarray) -> Callable[[np.ndarray, int, np.ndarray], np.ndarray]:
+    """Cache the unmodified prefixes and speaker probabilities for the null model's single-bit flips.
+
+    The histories have fixed order, but the model's next-speaker probabilities still use its training λ.
+    Input position 1 is the first bit, and position 0 holds the beginning token.
+    """
+    count = process.number_of_generators
+    order = np.arange(count)
+    if process.announced or not np.all(tokens.reshape(len(tokens), -1, count) // 2 == order):
+        raise ValueError("Expected fixed-order histories with a known λ")
+    beliefs = generator_beliefs(tokens, count)
+    transition = transition_tensor().numpy()
+    speaker_probabilities = np.array([
+        next_generator_probabilities(order[None, :place], place, np.array([process.strength]), count)[0]
+        for place in order
+    ])
+
+    def after_flip(modified: np.ndarray, position: int, base: np.ndarray) -> np.ndarray:
+        round_index, speaker = divmod(position - 1, count)
+        belief = beliefs[speaker, :, round_index]
+        mass = speaker_probabilities[:speaker + 1, speaker]
+        predictions = base.copy()
+        # This speaker cannot speak again until the next round. Replay only its own subsequent bits.
+        for start in range((round_index + 1) * count, modified.shape[1], count):
+            bits = modified[:, start - count + speaker + 1] % 2
+            belief = np.einsum("bi,bij->bj", belief, transition[bits])
+            belief /= belief.sum(axis=1, keepdims=True)
+            next_bit = belief @ next_bit_given_state().T
+            predictions[:, start:start + speaker + 1, 2 * speaker:2 * speaker + 2] = (
+                mass[None, :, None] * next_bit[:, None, :])
+        return predictions
+
+    return after_flip
 
 
 def can_emit_next(position_class: int, generator: int, strength: float) -> bool:

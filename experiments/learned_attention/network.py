@@ -18,11 +18,10 @@ E.g. uniform, t = 2 -> alpha[2] = (1/3, 1/3, 1/3, 0, ...).
 import numpy as np
 import torch
 from torch import nn
-from transformer_lens import HookedTransformer
 
 from belief_readability.null_model.null_model import random_network
-from belief_readability.settings import NUMBER_OF_LAYERS
 from belief_readability.training import transformer_config
+from belief_readability.transformer import Transformer
 
 MODEL_WIDTH = 128
 LEARNED = "learned"
@@ -32,7 +31,7 @@ UNIFORM = "uniform"
 RULES = [LEARNED, COVARIANCE_RULE, UNIFORM, LEARNED_FROZEN_EMBEDDINGS]
 
 
-def one_head_network(number_of_positions: int, vocabulary_size: int, seed: int, device: str) -> HookedTransformer:
+def one_head_network(number_of_positions: int, vocabulary_size: int, seed: int, device: str) -> Transformer:
     config = transformer_config(MODEL_WIDTH, number_of_positions, vocabulary_size, rotary_positions=True)
     return random_network({**config, "n_heads": 1, "d_head": MODEL_WIDTH}, seed, device)
 
@@ -72,16 +71,8 @@ class FixedAttentionNetwork(nn.Module):
         allowed_logits = self.logits.masked_fill(self.later_than_query, float("-inf"))
         return torch.softmax(allowed_logits, dim=-1)
 
-    def attention_hooks(self) -> list:
-        alpha = self.alpha()
-
-        def use_alpha(pattern: torch.Tensor, hook) -> torch.Tensor:
-            return alpha.expand_as(pattern)
-
-        return [(f"blocks.{layer}.attn.hook_pattern", use_alpha) for layer in range(NUMBER_OF_LAYERS)]
-
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
-        return self.transformer.run_with_hooks(inputs, fwd_hooks=self.attention_hooks())
+        return self.transformer(inputs, attention=self.alpha())
 
     def trainable_parameters(self) -> list[nn.Parameter]:
         return [parameter for parameter in self.parameters() if parameter.requires_grad]

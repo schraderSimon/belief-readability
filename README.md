@@ -37,6 +37,23 @@ Train a model, read it out, and read out the null model:
 `uv run python -m experiments.dice list` prints all models; the other experiments have similar commands. Models are
 written to `runs`, readouts to `results`. Trained models are not included; the long interleaving runs take hours on a GPU.
 
+The fully trained models use scaled dot-product attention. By default, PyTorch compiles the training forward pass
+and uses fused AdamW. The first update includes compilation time. Pass `--no-fast` to run in eager mode with
+standard AdamW, for example on a machine without a supported compiler.
+
+    uv run python -m experiments.interleaving train big-run n3-lambda-0.1-width-128-rope
+    BELIEF_READABILITY_RUNS=runs/reference uv run python -m experiments.interleaving train big-run n3-lambda-0.1-width-128-rope --no-fast
+
+Both paths use the same initial parameters, seeded batches, learning-rate schedule and checkpoint format.
+Training and evaluation use float32. The initial and final checkpoints store float32 weights. Intermediate
+snapshots for the probes store float16 copies, which are loaded back into float32. Rounding can change the
+training trajectory. Each run records the PyTorch version, device, precision and `--fast` setting in `config.json`.
+The second command uses a separate directory so you can run both examples without a conflict.
+
+Interleaving readout collects activations once per model and input set. Both probes reuse them. At each position
+the least-squares fit solves for all generators together and scores each generator separately. The null model
+reuses the unchanged prefixes and re-filters only the affected generator after a bit flip.
+
 The figures are drawn from the saved readouts in `figures/readouts`, so they need no training:
 
     uv run python figures/interleaving_figure.py
@@ -45,12 +62,13 @@ The figures are drawn from the saved readouts in `figures/readouts`, so they nee
 
 ## Model
 
-All trained models are TransformerLens transformers with 4 layers, 4 heads, width d = 128 unless stated otherwise, MLP
-width 4d, ReLU and pre-LayerNorm. Initialisation is the TransformerLens default: all weight matrices normal with standard
-deviation 0.8 / √d, biases 0. Training uses AdamW with learning rate 5e-4 and batches of 256 new sequences.
+The native PyTorch transformer has 4 layers, 4 heads, width d = 128 unless stated otherwise, MLP width 4d, ReLU
+and pre-LayerNorm. Weight matrices start with normal entries of standard deviation 0.8 / √d and biases start
+at zero. Training uses AdamW with learning rate 5e-4 and batches of 256 new sequences.
 
-`uv.lock` is the Mac environment that reproduces the saved readouts (torch 2.10.0). The models were trained on GPUs with
-torch 2.8.0, so retraining gives slightly different weights.
+`uv.lock` pins PyTorch 2.15.0. The original models were trained on GPUs with PyTorch 2.8.0 and their saved
+readouts were checked on a Mac with PyTorch 2.10.0. The native model loads the original TransformerLens 2.15.4
+checkpoints and snapshots. Retraining can give different weights.
 
 ## Credits
 

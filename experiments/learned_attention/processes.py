@@ -7,12 +7,13 @@ The fully trained models: dice K-4 (experiments/dice.py), and the single MRRXOR 
     uv run python -m experiments.learned_attention.processes      trains the single-MRRXOR comparison model
 """
 
+import argparse
 from dataclasses import dataclass, replace
 from functools import cache
 
 from belief_readability.null_model.null_model import NullModel
 from belief_readability.settings import RUNS_DIRECTORY, SEED
-from belief_readability.training import Schedule, TrainingTask, choose_device, every, train
+from belief_readability.training import Schedule, TrainingTask, add_fast_option, choose_device, every, train
 from experiments import dice, interleaving
 
 DICE = "dice"
@@ -51,4 +52,6 @@ def process_named(name: str) -> Process:
 
 
 if __name__ == "__main__":
-    train(mrrxor_task(), choose_device())
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    add_fast_option(parser)
+    train(mrrxor_task(), choose_device(), fast=parser.parse_args().fast)

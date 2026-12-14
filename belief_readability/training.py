@@ -10,6 +10,7 @@ Written into the run's folder:
     FINISHED                  the last step and why training ended there
 """
 
+import argparse
 import json
 import time
 from collections.abc import Callable
@@ -19,7 +20,6 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch.nn import functional
-from transformer_lens import HookedTransformer, HookedTransformerConfig
 
 from belief_readability.settings import (
     BATCH_SIZE,
@@ -29,6 +29,7 @@ from belief_readability.settings import (
     SEED,
     WEIGHT_DECAY,
 )
+from belief_readability.transformer import Config, Transformer
 
 EVALUATION_CHUNK = 512
 LOSS_INTERVAL = 100  # every how many steps the training loss is written to metrics.jsonl
@@ -93,6 +94,11 @@ def learning_rate_at(step: int, schedule: Schedule) -> float:
     return LEARNING_RATE * steps_left_including_this_one / schedule.cooldown_steps
 
 
+def add_fast_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--fast", action=argparse.BooleanOptionalAction, default=True,
+                        help="compile training and use fused AdamW (default: enabled)")
+
+
 def choose_device() -> str:
     if torch.cuda.is_available():
         return "cuda"
@@ -102,7 +108,7 @@ def choose_device() -> str:
 
 
 def transformer_config(width: int, context_length: int, vocabulary_size: int, rotary_positions: bool) -> dict:
-    """The TransformerLens configuration of every trained model, initialised by TransformerLens's defaults.
+    """Architecture and initialisation shared by the trained models.
     E.g. width 128 -> 4 layers, 4 heads of width 32, MLP width 512."""
     config = {
         "d_model": width,
@@ -121,7 +127,7 @@ def transformer_config(width: int, context_length: int, vocabulary_size: int, ro
     return config
 
 
-def initialise_like_gpt2(model: HookedTransformer, seed: int) -> None:
+def initialise_like_gpt2(model: Transformer, seed: int) -> None:
     """Draw all weight matrices again, normal with standard deviation 0.02. The two matrices of a block that write into
     the residual stream (attention output W_O, MLP output W_out) get 0.02 / √(2 × number of layers), because 2 × number
     of layers such outputs add up in it. E.g. 4 layers -> 0.02 / √8 = 0.0071. Biases stay 0, LayerNorm weights 1."""
@@ -138,16 +144,20 @@ def initialise_like_gpt2(model: HookedTransformer, seed: int) -> None:
         parameter.data.copy_(standard_deviation * standard_normal)
 
 
-def new_model(model_config: dict, device: str, optimisation: Optimisation = Optimisation()) -> HookedTransformer:
-    torch.manual_seed(optimisation.seed)
-    model = HookedTransformer(HookedTransformerConfig(**{**model_config, "seed": optimisation.seed}, device=device))
+def new_model(model_config: dict, device: str, optimisation: Optimisation | None = None) -> Transformer:
+    """The untrained model. Its seed is the one in model_config, or the one of the optimisation settings if given."""
+    if optimisation is None:
+        return Transformer(Config(**model_config)).to(device)
+    model = Transformer(Config(**{**model_config, "seed": optimisation.seed}))
     if optimisation.initialisation == GPT2_INITIALISATION:
         initialise_like_gpt2(model, optimisation.seed)
-    return model
+    return model.to(device)
 
 
-def new_optimizer(model: HookedTransformer, optimisation: Optimisation = Optimisation()) -> torch.optim.AdamW:
-    return torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, weight_decay=optimisation.weight_decay)
+def new_optimizer(model: Transformer, optimisation: Optimisation = Optimisation(), *,
+                  fast: bool = True) -> torch.optim.AdamW:
+    return torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, weight_decay=optimisation.weight_decay,
+                             fused=True if fast else None)
 
 
 def excess_loss(model: Callable[[torch.Tensor], torch.Tensor], inputs: np.ndarray, exact: np.ndarray,
@@ -181,32 +191,34 @@ def update_weights(model: Callable[[torch.Tensor], torch.Tensor], optimizer: tor
     return loss.detach()
 
 
-def training_step(model: HookedTransformer, optimizer: torch.optim.Optimizer, task: TrainingTask, step: int,
-                  device: str) -> torch.Tensor:
+def training_step(model: Callable[[torch.Tensor], torch.Tensor], optimizer: torch.optim.Optimizer, task: TrainingTask,
+                  step: int, device: str) -> torch.Tensor:
     """Step `step` of a task: its batch, at its learning rate. Returns the batch's loss."""
     return update_weights(model, optimizer, learning_rate_at(step, task.schedule), task.batch(step), device)
 
 
-def save_snapshot(run_directory: Path, step: int, model: HookedTransformer) -> None:
+def save_snapshot(run_directory: Path, step: int, model: Transformer) -> None:
     half_precision = {name: tensor.detach().to(torch.float16).cpu() for name, tensor in model.state_dict().items()}
     torch.save({"step": step, "model": half_precision}, run_directory / "snapshots" / f"step_{step:06d}.pt")
 
 
-def save_checkpoint(run_directory: Path, step: int, model: HookedTransformer) -> None:
+def save_checkpoint(run_directory: Path, step: int, model: Transformer) -> None:
     torch.save({"step": step, "model": model.state_dict()}, run_directory / "checkpoints" / f"step_{step:06d}.pt")
 
 
-def train(task: TrainingTask, device: str) -> None:
+def train(task: TrainingTask, device: str, *, fast: bool = True) -> None:
     """Train the task's model from scratch. Refuses to write into a run folder that already exists."""
     schedule = task.schedule
     run_directory = task.run_directory
     model = new_model(task.model_config, device, task.optimisation)
-    optimizer = new_optimizer(model, task.optimisation)
+    optimizer = new_optimizer(model, task.optimisation, fast=fast)
+    forward = torch.compile(model, fullgraph=True) if fast else model
     (run_directory / "snapshots").mkdir(parents=True, exist_ok=False)
     (run_directory / "checkpoints").mkdir()
     config = {**task.description, **vars(task.optimisation), "learning_rate": LEARNING_RATE, "optimizer": "AdamW",
               "optimizer_defaults": optimizer.defaults,
-              "model": {**task.model_config, "seed": task.optimisation.seed}, "schedule": vars(schedule)}
+              "model": {**task.model_config, "seed": task.optimisation.seed}, "schedule": vars(schedule),
+              "fast": fast, "torch": str(torch.__version__), "device": device, "precision": str(model.cfg.dtype)}
     (run_directory / "config.json").write_text(json.dumps(config, indent=2, default=str))
     start_time = time.perf_counter()
     reason = f"reached {schedule.steps} steps"
@@ -214,7 +226,7 @@ def train(task: TrainingTask, device: str) -> None:
         for step in range(schedule.steps + 1):
             record = {"step": step}
             if step > 0:
-                loss = training_step(model, optimizer, task, step, device)
+                loss = training_step(forward, optimizer, task, step, device)
                 if step % LOSS_INTERVAL == 0:
                     record["loss"] = float(loss)
             if step in schedule.evaluation_steps:
@@ -252,12 +264,12 @@ def saved_step_of(path: Path) -> int:
     return int(path.stem.removeprefix("step_"))
 
 
-def load_model(model_config: dict, saved_models: Path, step: int, device: str) -> HookedTransformer:
+def load_model(model_config: dict, saved_models: Path, step: int, device: str) -> Transformer:
     """The model saved at `step` in the folder saved_models (a run's snapshots or checkpoints), in float32."""
     matching = [path for path in saved_models.glob("step_*.pt") if saved_step_of(path) == step]
     if len(matching) != 1:
         raise FileNotFoundError(f"{len(matching)} saved models of step {step} in {saved_models}")
     saved = torch.load(matching[0], map_location=device)
-    model = HookedTransformer(HookedTransformerConfig(**model_config, device=device))
-    model.load_state_dict({name: tensor.float() for name, tensor in saved["model"].items()})
+    model = new_model(model_config, device)
+    model.load_state_dict(saved["model"])
     return model.eval()

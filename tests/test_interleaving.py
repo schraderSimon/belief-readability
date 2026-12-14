@@ -2,15 +2,19 @@
 distribution, the list of models and the two training schedules."""
 
 from dataclasses import replace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 import torch
 
+from belief_readability import probes, training
+from belief_readability.null_model.null_model import alternatives_by_generator, covariance_attention
 from belief_readability.processes import interleaving as process
 from belief_readability.processes.orders import all_orders
 from belief_readability.third_party.belief_state import mrrxor
 from belief_readability.training import GPT2_INITIALISATION, Optimisation, learning_rate_at
+from experiments import interleaving
 from experiments.interleaving import (
     BATCH_SEEDS_PER_SEED,
     SCHEDULES,
@@ -197,3 +201,57 @@ def test_control_runs_change_only_the_named_setting():
     assert default.name == "n3-lambda-0.1-width-128-rope"
     assert len({run_directory_of("big-run", condition) for condition in conditions}) == 5
     assert len({readouts_directory_of("big-run", condition) for condition in conditions}) == 5
+
+
+@pytest.mark.parametrize("count", [1, 3, 6])
+def test_cached_sampler_preserves_draws(count):
+    for seed in [7, 42, 7]:
+        reference = mrrxor.sample(mrrxor.transition_tensor(process.EPSILON), count * 17, process.ROUNDS,
+                                  torch.Generator().manual_seed(seed))
+        np.testing.assert_array_equal(process.sample_bits(count, 17, seed), reference.reshape(count, 17, -1).numpy())
+
+
+@pytest.mark.parametrize("count, strength", [(1, 0.0), (3, 0.0), (3, 0.1), (6, 0.03)])
+def test_fixed_order_flips_match_full_filter(count, strength):
+    condition = Condition(count, strength)
+    tokens = process.fixed_order_sequences(count, 11, 42)[:, :5 * count]
+    histories = process.model_inputs(condition, tokens, np.full(len(tokens), strength))
+    after_flip = process.fixed_order_alternatives(condition, tokens)
+
+    def forecast(inputs):
+        return process.exact_next_token_of_inputs(condition, inputs)
+
+    base = forecast(histories)
+    for position in range(1, histories.shape[1]):
+        flipped = histories.copy()
+        flipped[:, position] ^= 1
+        np.testing.assert_allclose(after_flip(flipped, position, base), forecast(flipped), atol=1e-14, rtol=0)
+    letters = [[2 * g, 2 * g + 1] for g in range(count)]
+    alternatives = alternatives_by_generator(letters, condition.vocabulary_size)
+    expected = covariance_attention(histories, forecast, alternatives)
+    actual = covariance_attention(histories, forecast, alternatives, after_flip)
+    np.testing.assert_allclose(actual, expected, atol=1e-12, rtol=0)
+
+
+def test_readout_reuses_each_batch_and_matches_separate_probes(monkeypatch):
+    monkeypatch.setattr(interleaving, "READOUT_SEQUENCES", 64)
+    monkeypatch.setattr(probes, "FORWARD_CHUNK", 20)
+    condition = Condition(3, None, width=16)
+    model = training.new_model(condition.model_config, "cpu").eval()
+    data = interleaving.ReadoutData(condition)
+    names = [interleaving.SHARED_PROBE, interleaving.PER_POSITION_PROBE]
+    with patch.object(model, "residual", wraps=model.residual) as forward:
+        rows = interleaving.readout_rows(model, data, names, "cpu")
+        assert forward.call_count == 4 * len(data.inputs)  # three full chunks and a partial chunk per announcement
+    expected = []
+    for inputs in data.inputs.values():
+        features = [probes.activations(model, inputs, positions, "cpu")
+                    for positions in data.positions]
+        for x, beliefs in zip(features, data.beliefs):
+            targets = {str(g): belief for g, belief in enumerate(beliefs)}
+            expected.extend(probes.shared_probe_r_squared(x, targets, data.is_test_sequence).values())
+        for x, beliefs in zip(features, data.beliefs):
+            for belief in beliefs:
+                expected.append(probes.least_squares_probe_r_squared(
+                    x, belief, data.fitting_sequences, data.test_sequences, map_per_position=True))
+    np.testing.assert_allclose([row["r_squared"] for row in rows], expected, atol=1e-8, rtol=0)

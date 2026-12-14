@@ -11,8 +11,9 @@ Control runs change one training setting, with the same options for train and re
 The options are --weight-decay, --batch-size, --initialisation (default or gpt2) and --seed. The readout sequences are
 the same for all of them.
 
-Training: batch b of seed s is drawn from seed 1,000,000 s + b, so different seeds never share a batch. On one GPU, 100k
-steps took about two hours and 300k about five.
+Training: batch b of seed s is drawn from seed 1,000,000 s + b, so different seeds never share a batch. By default
+training uses a compiled forward pass, scaled dot-product attention and fused AdamW. Pass --no-fast to disable
+compilation and fused AdamW. Both modes train in float32. Rounding can change the learned weights.
 
 Readout: the sequences are in the fixed order, whatever λ the model was trained on. The input positions are grouped by
 which generator comes next: class c holds the positions N r + c of rounds r = 1, ..., 31, at which the model has read the
@@ -30,12 +31,10 @@ results/null_model/interleaving.json: {probe: [seed][generator that comes next][
 
 import argparse
 import json
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
-from transformer_lens import HookedTransformer
 
 from belief_readability.null_model.null_model import (
     HISTORIES,
@@ -46,9 +45,10 @@ from belief_readability.null_model.null_model import (
     random_network,
 )
 from belief_readability.probes import (
-    Hooks,
+    FixedAttention,
     activations,
-    least_squares_probe_r_squared,
+    held_out_r_squared,
+    least_squares_predictions,
     positions_before,
     shared_probe_r_squared,
     shared_probe_test_mask,
@@ -61,6 +61,7 @@ from belief_readability.processes.interleaving import (
     can_emit_next,
     exact_next_token,
     exact_next_token_of_inputs,
+    fixed_order_alternatives,
     fixed_order_sequences,
     generator_beliefs,
     model_inputs,
@@ -69,7 +70,6 @@ from belief_readability.processes.interleaving import (
 from belief_readability.settings import (
     EVALUATION_SEED,
     EVALUATION_SEQUENCES,
-    FINAL_RESIDUAL_STREAM,
     RESULTS_DIRECTORY,
     RUNS_DIRECTORY,
 )
@@ -79,12 +79,14 @@ from belief_readability.training import (
     Optimisation,
     Schedule,
     TrainingTask,
+    add_fast_option,
     choose_device,
     load_model,
     log_spaced_steps,
     train,
     transformer_config,
 )
+from belief_readability.transformer import Transformer
 
 # 100k steps: λ = 0, 0.001, 0.01, 0.1 with rotary and learned positions (width 128), λ = 0 and 0.1 at widths 64 and 256,
 # and the announced model. 300k steps: λ = 0.1 at several widths, λ = 0.03 and 0.05.
@@ -229,32 +231,38 @@ class ReadoutData:
         self.test_sequences = np.flatnonzero(self.is_test_sequence.numpy())
 
 
-def readout_grid(model: HookedTransformer, data: ReadoutData, strength: float, probe: str, device: str,
-                 hooks_of_sequences: Callable[[slice], Hooks] | None = None) -> np.ndarray:
-    """R² [position class = the generator that comes next, generator whose belief is read]. strength: the λ the model
-    is told; hooks_of_sequences: see probes.activations (only the null model needs it)."""
-    number_of_generators = data.number_of_generators
-    grid = np.empty((number_of_generators, number_of_generators))
-    for position_class in range(number_of_generators):
-        features = activations(model, data.inputs[strength], FINAL_RESIDUAL_STREAM, data.positions[position_class],
-                               device, hooks_of_sequences)
+def readout_grids(model: Transformer, data: ReadoutData, strength: float, probes: list[str], device: str,
+                  fixed: FixedAttention | None = None) -> dict[str, np.ndarray]:
+    """One pass over the inputs for all probes and position classes at the given announced strength."""
+    count = data.number_of_generators
+    if set(probes) - {SHARED_PROBE, PER_POSITION_PROBE}:
+        raise ValueError(f"Unknown probe in {probes}")
+    grids = {probe: np.empty((count, count)) for probe in probes}
+    residual = activations(model, data.inputs[strength], slice(None), device, fixed, dtype=np.float32)
+    for position_class, positions in enumerate(data.positions):
+        # positions_before selects every count-th position. A strided view avoids a second float32 copy.
+        features = residual[:, positions[0]::count].astype(np.float64)
         beliefs = data.beliefs[position_class]
-        if probe == SHARED_PROBE:
+        if SHARED_PROBE in grids:
             targets = {str(generator): belief for generator, belief in enumerate(beliefs)}
             scores = shared_probe_r_squared(features, targets, data.is_test_sequence)
-            grid[position_class] = [scores[str(generator)] for generator in range(number_of_generators)]
-        else:
-            for generator, belief in enumerate(beliefs):
-                grid[position_class, generator] = least_squares_probe_r_squared(
-                    features, belief, data.fitting_sequences, data.test_sequences, map_per_position=True)
-    return grid
+            grids[SHARED_PROBE][position_class] = list(scores.values())
+        if PER_POSITION_PROBE in grids:
+            # All generators share the design and penalty, but each has its own held-out R².
+            actual, predicted = least_squares_predictions(features, np.concatenate(beliefs, axis=-1),
+                                                          data.fitting_sequences, data.test_sequences,
+                                                          map_per_position=True)
+            grids[PER_POSITION_PROBE][position_class] = [
+                held_out_r_squared(y, estimate)
+                for y, estimate in zip(np.split(actual, count, axis=1), np.split(predicted, count, axis=1))
+            ]
+    return grids
 
 
-def readout_rows(model: HookedTransformer, data: ReadoutData, probes: list[str], device: str) -> list[dict]:
+def readout_rows(model: Transformer, data: ReadoutData, probes: list[str], device: str) -> list[dict]:
     rows = []
     for strength in data.inputs:
-        for probe in probes:
-            grid = readout_grid(model, data, strength, probe, device)
+        for probe, grid in readout_grids(model, data, strength, probes, device).items():
             for position_class in range(data.number_of_generators):
                 for generator in range(data.number_of_generators):
                     rows.append({"readout_strength": strength, "position_class": position_class,
@@ -293,7 +301,7 @@ def null_model_of(condition: Condition) -> NullModel:
     histories = model_inputs(condition, tokens, np.full(HISTORIES, condition.strength))
     letters = [[2 * generator, 2 * generator + 1] for generator in range(condition.number_of_generators)]
     alternatives = alternatives_by_generator(letters, condition.vocabulary_size)
-    return NullModel(histories, next_token_of, alternatives)
+    return NullModel(histories, next_token_of, alternatives, after_change=fixed_order_alternatives(condition, tokens))
 
 
 def read_null_model() -> None:
@@ -305,9 +313,8 @@ def read_null_model() -> None:
     results = {SHARED_PROBE: [], PER_POSITION_PROBE: []}
     for seed in SEEDS:
         network = random_network(condition.model_config, seed, device)
-        hooks = null_model.hooks(network, seed, predictions, device)
-        for probe in [SHARED_PROBE, PER_POSITION_PROBE]:
-            grid = readout_grid(network, data, condition.strength, probe, device, hooks)
+        fixed = null_model.fixed_attention(network, seed, predictions, device)
+        for probe, grid in readout_grids(network, data, condition.strength, list(results), device, fixed).items():
             results[probe].append(grid.tolist())
         print(f"null model, seed {seed}: read", flush=True)
     path = RESULTS_DIRECTORY / "null_model" / "interleaving.json"
@@ -333,6 +340,8 @@ def main() -> None:
         if command == "readout":
             command_parser.add_argument("--last", action="store_true", help="only the last snapshot")
             command_parser.add_argument("--per-position-at-every-snapshot", action="store_true")
+        else:
+            add_fast_option(command_parser)
     arguments = parser.parse_args()
     if arguments.command == "list":
         for schedule_name in SCHEDULES:
@@ -345,7 +354,7 @@ def main() -> None:
                                     arguments.seed)
         condition = replace(condition_named(arguments.schedule, arguments.condition), optimisation=optimisation)
         if arguments.command == "train":
-            train(task_of(arguments.schedule, condition), choose_device())
+            train(task_of(arguments.schedule, condition), choose_device(), fast=arguments.fast)
         else:
             read_snapshots(arguments.schedule, condition, arguments.last,
                            arguments.per_position_at_every_snapshot)
