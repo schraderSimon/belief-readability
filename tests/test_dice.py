@@ -4,17 +4,24 @@ import itertools
 from collections.abc import Callable
 
 import numpy as np
+import pytest
 from scipy.special import gammaln, logsumexp
 
+from belief_readability.null_model.null_model import alternatives_by_generator, covariance_attention
+from belief_readability.processes import dice
 from belief_readability.processes.dice import (
     DIRICHLET_CONCENTRATION,
     FACES,
     INFINITELY_MANY,
     POOL_SEED,
+    VOCABULARY_SIZE,
     counts_seen,
     dice_pool,
     exact_next_roll,
+    exact_next_token_after_one_change,
+    exact_next_token_of_inputs,
     log_beliefs,
+    model_inputs,
     sample_rolls,
 )
 from belief_readability.settings import BATCH_SIZE, LEARNING_RATE
@@ -74,6 +81,48 @@ def test_infinitely_many_dice_against_brute_force():
     rolls = sample_rolls(INFINITELY_MANY, 30, 0)[:, :LENGTH]
     np.testing.assert_allclose(exact_next_roll(rolls, INFINITELY_MANY),
                                brute_force_next_roll(sequence_probability, rolls), atol=1e-12)
+
+
+def test_exact_prediction_does_not_depend_on_the_chunks(monkeypatch):
+    rolls = sample_rolls(7, 10, 3)
+    in_one_chunk = exact_next_roll(rolls, 7)
+    monkeypatch.setattr(dice, "SEQUENCES_PER_CHUNK", 3)
+    np.testing.assert_array_equal(exact_next_roll(rolls, 7), in_one_chunk)
+
+
+@pytest.mark.parametrize("number_of_dice", [2, 7, 300])
+def test_changed_rolls_match_the_full_prediction(number_of_dice):
+    """The shortcut of the covariance rule against the exact prediction of every changed history, and the attention
+    that comes out of both."""
+    histories = model_inputs(sample_rolls(number_of_dice, 11, 42)[:, :9])
+    after_change = exact_next_token_after_one_change(histories, number_of_dice)
+
+    def forecast(inputs):
+        return exact_next_token_of_inputs(inputs, number_of_dice)
+
+    base = forecast(histories)
+    for position in range(1, histories.shape[1]):
+        for shift in range(1, FACES):
+            changed = histories.copy()
+            changed[:, position] = (changed[:, position] + shift) % FACES
+            np.testing.assert_allclose(after_change(changed, position, base), forecast(changed), atol=1e-13, rtol=0)
+    alternatives = alternatives_by_generator([list(range(FACES))], VOCABULARY_SIZE)
+    expected = covariance_attention(histories, forecast, alternatives)
+    actual = covariance_attention(histories, forecast, alternatives, after_change)
+    np.testing.assert_allclose(actual, expected, atol=1e-12, rtol=0)
+
+
+def test_changed_roll_example(monkeypatch):
+    """The docstring's example: belief (0.75, 0.25) after face 0; had the roll been face 1, (0.375, 0.625)."""
+    two_dice = np.array([[0.5, 0.1, 0.1, 0.1, 0.1, 0.1], np.full(FACES, 1 / FACES)])
+    monkeypatch.setattr(dice, "dice_pool", lambda: two_dice)
+    histories = np.array([[FACES, 0, 0]])
+    changed = np.array([[FACES, 1, 0]])
+    base = exact_next_token_of_inputs(histories, 2)
+    np.testing.assert_allclose(base[0, 1, :FACES], 0.75 * two_dice[0] + 0.25 * two_dice[1], atol=1e-14)
+    prediction = exact_next_token_after_one_change(histories, 2)(changed, 1, base)
+    np.testing.assert_allclose(prediction[0, 1, :FACES], 0.375 * two_dice[0] + 0.625 * two_dice[1], atol=1e-14)
+    np.testing.assert_array_equal(prediction[0, 0], base[0, 0])
 
 
 def test_log_beliefs_are_bayes_rule():

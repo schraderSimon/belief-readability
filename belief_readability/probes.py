@@ -89,10 +89,12 @@ def fit_affine_map(features: np.ndarray, beliefs: np.ndarray) -> tuple[np.ndarra
     feature_mean = features.mean(axis=0)
     belief_mean = beliefs.mean(axis=0)
     centred_features = features - feature_mean
-    centred_beliefs = beliefs - belief_mean
     gram = centred_features.T @ centred_features  # [feature, feature]
     penalty = RIDGE_PENALTY * np.trace(gram) / len(gram)
-    weights = np.linalg.solve(gram + penalty * np.eye(len(gram)), centred_features.T @ centred_beliefs)
+    # The beliefs need no centring here: the centred features sum to zero over the samples, so the beliefs' mean drops
+    # out of this product. Centring them would copy them, and the beliefs over thousands of dice take gigabytes.
+    features_times_beliefs = centred_features.T @ beliefs  # [feature, state]
+    weights = np.linalg.solve(gram + penalty * np.eye(len(gram)), features_times_beliefs)
     return feature_mean, belief_mean, weights
 
 
@@ -111,11 +113,16 @@ def held_out_r_squared(test_beliefs: np.ndarray, predictions: np.ndarray) -> flo
 
 def samples_of(values: np.ndarray, sequences: np.ndarray, kept: np.ndarray | None) -> np.ndarray:
     """values [sequence, position, coordinate] at the given sequences -> [sample, coordinate]; kept [sequence,
-    position] marks the samples to use (None: all)."""
-    samples = rearrange(values[sequences], "sequence position coordinate -> (sequence position) coordinate")
+    position] marks the samples to use (None: all). The samples are ordered by sequence, then by position.
+    E.g. sequences (0, 2), kept only at position 1 of sequence 0 and position 0 of sequence 2 -> values[0, 1] and
+    values[2, 0]."""
     if kept is None:
-        return samples
-    return samples[rearrange(kept[sequences], "sequence position -> (sequence position)")]
+        return rearrange(values[sequences], "sequence position coordinate -> (sequence position) coordinate")
+    # The kept samples are picked from `values` in one step, so that they are copied once. Picking the sequences
+    # first and the kept samples after would copy them twice, and the beliefs over thousands of dice take gigabytes.
+    place_in_sequences, position_of_sample = np.nonzero(kept[sequences])
+    sequence_of_sample = sequences[place_in_sequences]
+    return values[sequence_of_sample, position_of_sample]
 
 
 def least_squares_predictions(features: np.ndarray, beliefs: np.ndarray, fitting_sequences: np.ndarray,

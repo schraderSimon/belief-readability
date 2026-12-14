@@ -6,6 +6,7 @@ from belief_readability.probes import (
     directions_used,
     held_out_r_squared,
     least_squares_probe_r_squared,
+    samples_of,
     shared_probe_r_squared,
     shared_probe_test_mask,
     split_sequences,
@@ -84,6 +85,19 @@ def test_kept_samples_only():
     split = split_sequences(50)
     assert affine_probe_r_squared(features, beliefs, *split, kept=kept) > 0.999
     assert per_position_probe_r_squared(features, beliefs, *split, kept=kept) > 0.999
+
+
+def test_kept_samples_are_ordered_by_sequence_then_position():
+    values = np.arange(4 * 3 * 2).reshape(4, 3, 2)
+    kept = np.zeros((4, 3), dtype=bool)
+    kept[0, 1] = True
+    kept[1, 0] = True  # of a sequence that is not asked for
+    kept[2, 0] = True
+    kept[2, 2] = True
+    samples = samples_of(values, np.array([0, 2]), kept)
+    np.testing.assert_array_equal(samples, [values[0, 1], values[2, 0], values[2, 2]])
+    every_sample = samples_of(values, np.array([0, 2]), None)
+    np.testing.assert_array_equal(every_sample, np.concatenate([values[0], values[2]]))
 
 
 def test_negative_and_undefined_r_squared():

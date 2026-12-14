@@ -64,6 +64,7 @@ from belief_readability.processes.dice import (
     dice_pool,
     exact_next_roll,
     exact_next_token,
+    exact_next_token_after_one_change,
     exact_next_token_of_inputs,
     log_beliefs,
     model_inputs,
@@ -325,7 +326,10 @@ def null_model_of(number_of_dice: int, attention: np.ndarray | None = None, inje
 
     histories = model_inputs(sample_rolls(number_of_dice, HISTORIES, HISTORY_SEED))
     alternatives = alternatives_by_generator([list(range(FACES))], VOCABULARY_SIZE)
-    return NullModel(histories, next_token_of, alternatives, attention=attention,
+    after_change = None
+    if attention is None:  # the covariance rule, the only one that changes rolls
+        after_change = exact_next_token_after_one_change(histories, number_of_dice)
+    return NullModel(histories, next_token_of, alternatives, after_change, attention=attention,
                      injects_probabilities=injects_probabilities,
                      injects_before_first_block=injects_before_first_block)
 

@@ -11,6 +11,7 @@ Exact prediction after the face counts c (n rolls):
 E.g. two dice, (0.5, 0.1, 0.1, 0.1, 0.1, 0.1) and a fair one: after one roll of face 0 the belief is (0.75, 0.25).
 """
 
+from collections.abc import Callable
 from functools import cache
 
 import numpy as np
@@ -25,6 +26,7 @@ ROLLS = 64
 BEGINNING_TOKEN = FACES
 VOCABULARY_SIZE = FACES + 1
 INFINITELY_MANY = None  # K = ∞: a new die for every sequence
+SEQUENCES_PER_CHUNK = 100  # whose beliefs over the dice are held in memory together for the exact prediction
 
 
 @cache
@@ -81,9 +83,14 @@ def exact_next_roll(rolls: np.ndarray, number_of_dice: int | None) -> np.ndarray
     if number_of_dice is INFINITELY_MANY:
         rolls_so_far = counts.sum(axis=-1, keepdims=True)
         return (DIRICHLET_CONCENTRATION + counts) / (FACES * DIRICHLET_CONCENTRATION + rolls_so_far)
-    beliefs = np.exp(log_beliefs(counts, number_of_dice))
     dice = dice_pool()[:number_of_dice]
-    return einsum(beliefs, dice, "sequence position die, die face -> sequence position face")
+    next_roll = np.empty(counts.shape)
+    # A few sequences at a time: the beliefs of all sequences at once take gigabytes for thousands of dice.
+    for first_sequence in range(0, len(rolls), SEQUENCES_PER_CHUNK):
+        chunk = slice(first_sequence, first_sequence + SEQUENCES_PER_CHUNK)
+        beliefs = np.exp(log_beliefs(counts[chunk], number_of_dice))
+        next_roll[chunk] = einsum(beliefs, dice, "sequence position die, die face -> sequence position face")
+    return next_roll
 
 
 def exact_next_token(rolls: np.ndarray, number_of_dice: int | None) -> np.ndarray:
@@ -93,8 +100,47 @@ def exact_next_token(rolls: np.ndarray, number_of_dice: int | None) -> np.ndarra
     return np.concatenate([next_roll, beginning_token], axis=-1)
 
 
+def rolls_of_inputs(inputs: np.ndarray) -> np.ndarray:
+    """The rolls behind the model inputs [sequence, position]. The last roll is not among the inputs; it is only ever
+    predicted, so any roll will do. E.g. inputs 6 3 0 -> rolls 3 0 0."""
+    unread_last_roll = np.zeros((len(inputs), 1), dtype=np.int64)
+    return np.concatenate([inputs[:, 1:], unread_last_roll], axis=1)
+
+
 def exact_next_token_of_inputs(inputs: np.ndarray, number_of_dice: int | None) -> np.ndarray:
     """exact_next_token from the model inputs [sequence, position] alone."""
-    unread_last_roll = np.zeros((len(inputs), 1), dtype=np.int64)  # only ever predicted, so any roll will do
-    rolls = np.concatenate([inputs[:, 1:], unread_last_roll], axis=1)
-    return exact_next_token(rolls, number_of_dice)
+    return exact_next_token(rolls_of_inputs(inputs), number_of_dice)
+
+
+def exact_next_token_after_one_change(histories: np.ndarray,
+                                      number_of_dice: int) -> Callable[[np.ndarray, int, np.ndarray], np.ndarray]:
+    """For the null model's covariance rule, which replaces one roll of a history at a time: the exact prediction of
+    the changed history, without computing the belief over the K dice again for every replaced roll.
+
+    A roll of face `old` that becomes face `new` multiplies the likelihood of die k by θ_k,new / θ_k,old, at every
+    position from that roll on and whatever the other rolls are. With b the belief of the unchanged history there,
+        changed prediction of face j = Σ_k b_k (θ_k,new / θ_k,old) θ_kj / Σ_k b_k (θ_k,new / θ_k,old)
+    These sums over the dice are taken once, for every history, position, old face and new face. The function that is
+    returned only looks them up: after_change(modified, position, base), with modified = histories [history, position]
+    with other rolls at input position `position` (>= 1), and base = exact_next_token_of_inputs(histories).
+    E.g. two dice, (0.5, 0.1, 0.1, 0.1, 0.1, 0.1) and a fair one, belief (0.75, 0.25) after one roll of face 0. Had the
+    roll been face 1: weights 0.75 × 0.1 / 0.5 = 0.15 and 0.25 × 1 = 0.25, so the belief is (0.375, 0.625)."""
+    dice = dice_pool()[:number_of_dice]
+    counts = counts_seen(rolls_of_inputs(histories))
+    beliefs = np.exp(log_beliefs(counts, number_of_dice))  # [history, position, die]
+    # (θ_k,new / θ_k,old) θ_kj: what die k adds to the changed prediction of face j, per unit of belief.
+    changed_die_weights = einsum(dice, 1 / dice, dice, "die new, die old, die face -> die old new face")
+    unnormalised = einsum(beliefs, changed_die_weights,
+                          "history position die, die old new face -> history old new position face")
+    changed_next_roll = unnormalised / unnormalised.sum(axis=-1, keepdims=True)
+    history_numbers = np.arange(len(histories))
+
+    def after_change(modified: np.ndarray, position: int, base: np.ndarray) -> np.ndarray:
+        old_faces = histories[:, position]
+        new_faces = modified[:, position]
+        predictions = base.copy()
+        # The positions before the changed roll have not read it, so their predictions stay.
+        predictions[:, position:, :FACES] = changed_next_roll[history_numbers, old_faces, new_faces, position:]
+        return predictions
+
+    return after_change
