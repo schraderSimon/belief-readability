@@ -80,6 +80,7 @@ The figures are drawn from the saved readouts in `figures/readouts`, so they nee
     uv run python figures/interleaving_figure.py
     uv run python figures/dice_figure.py
     uv run python figures/unseen_dice_loss_figure.py  # next-roll loss on dice outside the pool
+    uv run python figures/dice_readout_size_figure.py # panel (a) of the dice figure with 16000 and with 2000 sequences
     uv run python figures/figure1.py                  # a schematic
 
 ## Model
