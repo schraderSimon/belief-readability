@@ -1,6 +1,6 @@
 """Is the belief probe on the dice limited by the number of readout sequences?
 
-The dice figure fits its affine probe on 1600 readout sequences and tests it on the other 400 (experiments/dice.py).
+The readout of experiments/dice.py fits its affine probe on 1600 readout sequences and tests it on the other 400.
 With many dice the map has many outputs, and its R² on the sequences it was fitted on is well above its held-out R².
 Then the held-out R² says something about the number of readout sequences too, not only about the model. This script
 repeats the readout with 16000 sequences (12800 to fit, 3200 to test) and gives, for 2000 and for 16000 sequences:
@@ -12,8 +12,11 @@ More sequences raise the first and lower the second; the R² that infinitely man
 them. Everything else is as in the dice figure: final-layer residual stream, input positions 8-63, one affine map for
 all positions, samples at which one die has a belief above 0.99 left out, 80% of the sequences to fit.
 
-The 2000 sequences are those of the dice figure; the 16000 are new ones with a seed of their own. The beliefs of 16000
-sequences over 5000 dice take 35 GB, so the sequences are read in batches and only sums over the samples are kept
+This check, on the earlier models (seed 0) and the first six runs of 300,000 steps, is why the dice figure is now read
+with 16000 sequences (experiments/dice_long_runs.py, whose table compares both sizes for every 300,000-step run).
+
+The 2000 sequences are those of experiments/dice.py; the 16000 are new ones with a seed of their own. The beliefs of
+16000 sequences over 5000 dice take 35 GB, so the sequences are read in batches and only sums over the samples are kept
 (ProbeSums), from which the map is fitted and scored.
 
     BELIEF_READABILITY_RUNS=<folder of the seed-0 runs> uv run python -m experiments.dice_readout_size trained

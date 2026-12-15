@@ -21,10 +21,13 @@ nats, at every input position 8-63, for three predictions:
     infinite-dice rule       (3 + c_j) / (18 + n) from the face counts c: the exact prediction for a new die, so no
                              prediction has a lower expected loss on these sequences
 
-Models: the 20 models of the dice figure with finitely many dice (seed 0), the runs of 300,000 steps (seed 1) at
-K = 100, ..., 5000, each of them also untrained (step 0), the counts-only reference (the same map from the six exact
-face counts), and the null model (covariance rule, 5 seeds; its injected prediction is the exact prediction for K dice
-on the sequence it reads, also on unseen dice).
+Models: the 20 earlier models with finitely many dice (seed 0, stopped early, at most 100k steps), the runs of
+300,000 steps (seed 1) at K = 100, ..., 5000 and width 128, each of them also untrained (step 0), the counts-only
+reference (the same map from the six exact face counts), and the null model (covariance rule, 5 seeds; its injected
+prediction is the exact prediction for K dice on the sequence it reads, also on unseen dice).
+
+The dice figure and the dice tables show the same readouts of all the 300,000-step runs with 16000 sequences, made by
+experiments/dice_long_runs.py, which reproduces this script's numbers when it is given these 2000 sequences.
 
     BELIEF_READABILITY_RUNS=<folder of the seed-0 runs> uv run python -m experiments.unseen_dice trained
     BELIEF_READABILITY_RUNS=<folder of the seed-1 runs> uv run python -m experiments.unseen_dice trained
@@ -202,7 +205,7 @@ def next_roll_losses(model: Transformer, number_of_dice: int, device: str) -> di
 
 
 def trained_conditions() -> list[Condition]:
-    """The models of the dice figure with finitely many dice (seed 0), then the long runs (seed 1)."""
+    """The earlier models with finitely many dice (seed 0), then the long runs of width 128 (seed 1)."""
     conditions = [condition for condition in all_conditions() if condition.number_of_dice is not INFINITELY_MANY]
     for number_of_dice in LONG_RUN_DICE_COUNTS:
         conditions.append(Condition(number_of_dice, fixed_steps=LONG_RUN_STEPS, seed=LONG_RUN_SEED))

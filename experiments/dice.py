@@ -11,8 +11,12 @@ Longer training and other seeds, with the same options for train and readout-ove
     uv run python -m experiments.dice readout-over-training K-5000 --steps 300000 --seed 1
 --steps trains for exactly that many steps, the last 10% of them the cooldown, without stopping early, and saves
 snapshots on the way. Batch b of seed s is drawn from seed 1,000,000 s + b, so different seeds never share a batch. The
-dice, the evaluation sequences and the readout sequences are the same for every seed. K = 2000 and 5000 are not in the
-list, because they are not in the dice figure.
+dice, the evaluation sequences and the readout sequences are the same for every seed.
+
+The dice figure and the dice tables show the models trained with --steps 300000 --seed 1 (every K at widths 128, 256
+and 512), read with 16000 sequences by experiments/dice_long_runs.py. `list`, `readout` and `readout --all` are for
+the earlier models (seed 0, stopped early, at most 100k steps), which are no longer shown; K = 2000 and 5000 were not
+among them.
 
 Readout: 2000 new sequences per process, input positions 8-63 (8 to 63 rolls seen).
     belief R²    one affine map for all positions (belief_readability/probes.py), fitted on 80% of the sequences; only
@@ -117,7 +121,7 @@ NULL_MODEL_DICE_COUNTS = [4, 10, 100, 1000]
 @dataclass(frozen=True)
 class Condition:
     """One trained model. number_of_dice is K; INFINITELY_MANY for K = ∞. fixed_steps: train for exactly this many steps
-    (None: the schedule of the dice figure, which may stop early). seed: of the initialisation and the batches."""
+    (None: the schedule of the earlier models, which may stop early). seed: of the initialisation and the batches."""
     number_of_dice: int | None
     width: int = 128
     fixed_steps: int | None = None
@@ -164,7 +168,8 @@ def fixed_length_schedule(steps: int) -> Schedule:
 
 
 def all_conditions() -> list[Condition]:
-    """The 21 models of the dice figure: every K at width 128, and K = 100, 500, 1000 at widths 256 and 512."""
+    """The 21 earlier models (seed 0, stopped early): every K at width 128, and K = 100, 500, 1000 at widths 256
+    and 512. The models of the dice figure are experiments/dice_long_runs.long_runs()."""
     conditions = []
     for number_of_dice in SEED_OF_DICE_COUNT:
         if number_of_dice not in DICE_COUNTS_OUTSIDE_THE_FIGURE:

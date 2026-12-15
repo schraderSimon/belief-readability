@@ -10,8 +10,9 @@ to read the exact beliefs about these hidden states from the residual stream aft
 | | |
 |---|---|
 | `experiments/interleaving.py` | Independent MRRXOR generators take turns, in a fixed order or sometimes in another one. |
-| `experiments/dice.py` | Every sequence is rolled with one of K biased dice; the belief is over the dice. |
-| `experiments/unseen_dice.py` | The dice models read on sequences rolled with dice outside the pool; the target stays the belief over the K dice. |
+| `experiments/dice.py` | Every sequence is rolled with one of K biased dice; the belief is over the dice. Training, and the readout with 2000 sequences. |
+| `experiments/dice_long_runs.py` | The readouts behind the dice figure and tables: the models trained for 300,000 steps, read with 16000 sequences, also on unseen dice; the null model. |
+| `experiments/unseen_dice.py` | The dice models read on sequences rolled with dice outside the pool; the target stays the belief over the K dice (2000 sequences). |
 | `experiments/dice_readout_size.py` | The dice probe with 16000 readout sequences instead of 2000: with many dice the held-out R² depends on their number. |
 | `experiments/mess3.py` | The interleaving experiment with Mess3 processes. |
 | `experiments/agents.py` | A ring of four agents that read each other's outputs. |
@@ -39,6 +40,23 @@ Train a model, read it out, and read out the null model:
 `uv run python -m experiments.dice list` prints all models; the other experiments have similar commands. Models are
 written to `runs`, readouts to `results`. Trained models are not included; the long interleaving runs take hours on a GPU.
 
+The dice figure and the dice tables come from models trained for 300,000 steps without early stopping (seed 1):
+K = 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000 and K = ∞ at widths 128, 256 and 512, read with 16000 sequences:
+
+    uv run python -m experiments.dice train K-100-width-512 --steps 300000 --seed 1
+    uv run python -m experiments.dice_long_runs over-training K-100-width-512
+    uv run python -m experiments.dice_long_runs unseen-dice K-100-width-512
+    uv run python -m experiments.dice_long_runs null-model
+    uv run python -m experiments.dice_long_runs exact-log-belief
+    uv run python -m experiments.dice_long_runs table
+
+Their numbers are in `figures/readouts/dice_long_runs/table.md`. The width-128 runs at K = 100 to 5000 were trained with
+the TransformerLens model that the native model replaced, the other 30 with the native model; the hyperparameters are
+the same. Earlier dice runs (seed 0, at most 100,000 steps for K >= 100 and 50,000 otherwise, stopped early below an
+excess loss of 1e-4) are no longer shown anywhere; their readouts, with 2000 sequences, are in this repository's
+history up to commit 1bad560 (`figures/readouts/dice`, `figures/readouts/unseen_dice`,
+`figures/readouts/dice_readout_size`).
+
 The fully trained models use scaled dot-product attention. By default, PyTorch compiles the training forward pass
 and uses fused AdamW. The first update includes compilation time. Pass `--no-fast` to run in eager mode with
 standard AdamW, for example on a machine without a supported compiler.
@@ -62,7 +80,6 @@ The figures are drawn from the saved readouts in `figures/readouts`, so they nee
     uv run python figures/interleaving_figure.py
     uv run python figures/dice_figure.py
     uv run python figures/unseen_dice_loss_figure.py  # next-roll loss on dice outside the pool
-    uv run python figures/dice_readout_size_figure.py # panel (a) of the dice figure with 16000 readout sequences
     uv run python figures/figure1.py                  # a schematic
 
 ## Model

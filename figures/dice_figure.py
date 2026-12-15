@@ -1,7 +1,8 @@
 """Dice figure: (a) readability of the belief over which of the K dice, (b) residual-stream directions for 95% of
 the variance, as functions of K.
 
-Reads dice_figure_data.json (made by extract_figure_data.py). Final-layer residual stream; (a) held-out R² of an
+Reads dice_figure_data.json (made by extract_figure_data.py). Every model is trained for 300,000 steps and read with
+16000 sequences (experiments/dice_long_runs.py). Final-layer residual stream; (a) held-out R² of an
 affine probe shared across positions 8-63, positions whose largest belief exceeds 0.99 left out; (b) principal
 components holding 95% of the variance (each position's mean removed). Null model: mean ± s.d. over 5 seeds.
 Open markers in (a): the same probe fitted and tested on sequences rolled with dice outside the pool, the target still
@@ -22,7 +23,12 @@ from paper_style import TEXT_WIDTH_IN, apply_style, save
 VIRIDIS = plt.get_cmap("viridis")
 WIDTH_COLOURS = {128: VIRIDIS(0.12), 256: VIRIDIS(0.42), 512: VIRIDIS(0.66)}
 NULL_COLOUR, UNTRAINED_COLOUR = "#7a7a7a", "#b8b8b8"
-INFINITE_K_AT = 4000  # where K = infinity is drawn on the log axis of (b)
+WIDTHS = [128, 256, 512]
+MARKER_OF_WIDTH = {128: "o", 256: "s", 512: "s"}
+MARKER_SIZE_OF_WIDTH = {128: 3, 256: 4, 512: 4}
+LINE_WIDTH_OF_WIDTH = {128: 1.5, 256: 1.3, 512: 1.3}
+INFINITE_K_AT = 20000  # where K = infinity is drawn on the log axis of (b)
+AXIS_BREAK_AT = [8500, 9500]  # between K = 5000 and K = infinity
 
 
 def as_array(values):
@@ -34,12 +40,12 @@ def draw(data):
     fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(TEXT_WIDTH_IN, 2.75))
 
     # (a) belief readability
-    ax_a.plot(belief["K"], belief["trained_128"], "-o", color=WIDTH_COLOURS[128], ms=3, lw=1.5, zorder=3)
+    for width in WIDTHS:
+        ax_a.plot(belief["K"], belief["trained"][str(width)], color=WIDTH_COLOURS[width], ls="-",
+                  marker=MARKER_OF_WIDTH[width], ms=MARKER_SIZE_OF_WIDTH[width], lw=LINE_WIDTH_OF_WIDTH[width],
+                  zorder=3)
     ax_a.plot(belief["K"], belief["trained_128_unseen_dice"], "--^", color=WIDTH_COLOURS[128], ms=4, lw=1,
               markerfacecolor="white", zorder=4)
-    for width in (256, 512):
-        series = belief["widths"][str(width)]
-        ax_a.plot(series["K"], series["r_squared"], "-s", color=WIDTH_COLOURS[width], ms=4, lw=1.3, zorder=3)
     null = belief["null_model"]
     ax_a.errorbar(null["K"], null["mean"], yerr=null["sd"], fmt="D", color=NULL_COLOUR, ms=4, capsize=2, lw=1, zorder=2)
     null_unseen = belief["null_model_unseen_dice"]
@@ -48,31 +54,33 @@ def draw(data):
     ax_a.plot(belief["K"], belief["untrained"], ":", color=UNTRAINED_COLOUR, lw=1.5, zorder=1)
     ax_a.plot(belief["K"], as_array(belief["counts_only"]), "--", color="black", lw=1, zorder=1)
     ax_a.set_xscale("log")
-    ax_a.set_xlim(1.7, 1400)
+    ax_a.set_xlim(1.7, 7000)
     ax_a.set_ylim(0, 1.03)
-    ax_a.set_xticks([2, 10, 100, 1000])
-    ax_a.set_xticklabels(["2", "10", "100", "1000"])
+    ax_a.set_xticks([2, 10, 100, 1000, 5000])
+    ax_a.set_xticklabels(["2", "10", "100", "1000", "5000"])
+    ax_a.xaxis.set_minor_locator(plt.NullLocator())
     ax_a.set_xlabel("number of dice $K$")
     ax_a.set_ylabel("belief $R^2$")
     ax_a.set_title("Belief readability", loc="left")
 
     # (b) residual-stream dimension
-    ax_b.plot(dims["K"], dims["trained_128"], "-o", color=WIDTH_COLOURS[128], ms=3, lw=1.5, zorder=3)
-    for width in (256, 512):
-        series = dims["widths"][str(width)]
-        ax_b.plot(series["K"], series["directions"], "-s", color=WIDTH_COLOURS[width], ms=4, lw=1.3, zorder=3)
+    for width in WIDTHS:
+        ax_b.plot(dims["K"], dims["trained"][str(width)], color=WIDTH_COLOURS[width], ls="-",
+                  marker=MARKER_OF_WIDTH[width], ms=MARKER_SIZE_OF_WIDTH[width], lw=LINE_WIDTH_OF_WIDTH[width],
+                  zorder=3)
+        ax_b.plot([INFINITE_K_AT], [dims["infinite_K"][str(width)]], color=WIDTH_COLOURS[width],
+                  marker=MARKER_OF_WIDTH[width], ms=MARKER_SIZE_OF_WIDTH[width] + 1, zorder=3)
     null = dims["null_model"]
     ax_b.errorbar(null["K"], null["mean"], yerr=null["sd"], fmt="D", color=NULL_COLOUR, ms=4, capsize=2, lw=1, zorder=2)
     ax_b.plot(dims["K"], dims["untrained"], ":", color=UNTRAINED_COLOUR, lw=1.5, zorder=1)
     ax_b.plot(dims["exact_log_belief"]["K"], dims["exact_log_belief"]["directions"], "--", color="black", lw=1, zorder=1)
-    ax_b.plot([INFINITE_K_AT], [dims["infinite_K"]], "o", color=WIDTH_COLOURS[128], ms=4, zorder=3)
     ax_b.set_xscale("log")
-    ax_b.set_xlim(1.7, 7000)
+    ax_b.set_xlim(1.7, 35000)
     ax_b.set_ylim(0, 62)
-    ax_b.set_xticks([2, 10, 100, 1000, INFINITE_K_AT])
-    ax_b.set_xticklabels(["2", "10", "100", "1000", "$\\infty$"])
+    ax_b.set_xticks([2, 10, 100, 1000, 5000, INFINITE_K_AT])
+    ax_b.set_xticklabels(["2", "10", "100", "1000", "5000", "$\\infty$"])
     ax_b.xaxis.set_minor_locator(plt.NullLocator())
-    for x_break in (1700, 1900):  # axis break between 1000 and infinity
+    for x_break in AXIS_BREAK_AT:
         ax_b.plot([x_break / 1.05, x_break * 1.05], [-1.6, 1.6], color="black", lw=0.8, clip_on=False, zorder=5)
     ax_b.set_xlabel("number of dice $K$")
     ax_b.set_ylabel("directions for 95% variance")

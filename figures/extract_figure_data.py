@@ -2,10 +2,14 @@
 
 Sources: the readouts that the experiments write, in the same folders as in `results`:
     interleaving/<schedule>/<model>/step_<last step>.json    per-position-probe R² of the trained models
-    dice/<model>.json                                        belief R² and directions of the trained models
-    null_model/interleaving.json, null_model/dice.json       the null model, covariance rule, 5 seeds
-    unseen_dice/<model>.json                                 belief R² on sequences rolled with dice outside the pool
-The saved readouts are in figures/readouts.
+    null_model/interleaving.json                             the null model, covariance rule, 5 seeds
+    dice_long_runs/over_training/<model>-seed-1.json         belief R² and directions of the dice models trained for
+                                                             300,000 steps, at every saved step (0: untrained)
+    dice_long_runs/unseen_dice/<model>-seed-1.json           belief R² on sequences rolled with dice outside the pool,
+                                                             and of the six face counts
+    dice_long_runs/null_model/K-<K>.json                     the null model on the dice, 5 seeds
+    dice_long_runs/exact_log_belief.json                     directions of the exact log belief
+The saved readouts are in figures/readouts. All dice readouts use 16000 sequences (experiments/dice_long_runs.py).
 
 Usage: python figures/extract_figure_data.py [folder of the readouts, e.g. results]
 Writes interleaving_figure_data.json and dice_figure_data.json next to this script.
@@ -18,9 +22,13 @@ import numpy as np
 
 HERE = Path(__file__).parent
 NULL_RULE = "covariance rule"
-DICE_COUNTS = [2, 4, 5, 6, 7, 8, 9, 10, 20, 50, 100, 200, 500, 1000]
-WIDER_MODELS = {256: [100, 500, 1000], 512: [100, 500, 1000]}  # width: numbers of dice
-FIT_AND_TEST_ON_UNSEEN_DICE = "fit and test on unseen dice"  # the probe's name in experiments/unseen_dice.py
+DICE_COUNTS = [2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000]
+WIDTHS = [128, 256, 512]
+NULL_MODEL_DICE_COUNTS = [4, 10, 100, 1000, 5000]
+LAST_STEP = 300_000
+# The probes' names in experiments/unseen_dice.py
+FIT_AND_TEST_ON_TRAINING_DICE = "fit and test on training dice"
+FIT_AND_TEST_ON_UNSEEN_DICE = "fit and test on unseen dice"
 
 # (panel title, name of the model, its readouts, the λ it is told)
 TRAINED_PANELS = [
@@ -54,59 +62,69 @@ def interleaving_data(readouts: Path) -> dict:
             "columns": "process whose belief is read (x, y, z)"}
 
 
+def name_of_dice_model(dice_count: int | None, width: int) -> str:
+    """The file name, without ".json", of a dice model trained for 300,000 steps; None is K = ∞.
+    E.g. (100, 128) -> "K-100-steps-300000-seed-1", (None, 256) -> "continuous-width-256-steps-300000-seed-1"."""
+    dice_part = "continuous" if dice_count is None else f"K-{dice_count}"
+    width_part = "" if width == 128 else f"-width-{width}"
+    return f"{dice_part}{width_part}-steps-{LAST_STEP}-seed-1"
+
+
+def dice_model_at(readouts: Path, dice_count: int | None, width: int, step: int) -> dict:
+    """The readout of one saved model of a run: {"belief R²": ..., "directions": ..., ...}."""
+    path = readouts / "dice_long_runs" / "over_training" / f"{name_of_dice_model(dice_count, width)}.json"
+    for model in json.loads(path.read_text())["models"]:
+        if model["step"] == step:
+            return model
+    raise KeyError(f"{path.name} has no model at step {step}")
+
+
+def unseen_dice_scores(readouts: Path, dice_count: int, reader: str) -> dict[str, float]:
+    """{probe: belief R²} of one reader ("trained", "untrained" or "counts only") of the width-128 model."""
+    path = readouts / "dice_long_runs" / "unseen_dice" / f"{name_of_dice_model(dice_count, 128)}.json"
+    return json.loads(path.read_text())["belief R²"][reader]
+
+
 def null_model_summary(readouts: Path, quantity: str) -> dict:
     """The mean and the standard deviation over the seeds, per number of dice."""
-    scores_of_dice_count = json.loads((readouts / "null_model" / "dice.json").read_text())
-    values = [[scores[quantity] for scores in seeds] for seeds in scores_of_dice_count.values()]
-    return {"rule": NULL_RULE, "K": [int(dice_count) for dice_count in scores_of_dice_count],
-            "mean": [float(np.mean(of_seeds)) for of_seeds in values],
-            "sd": [float(np.std(of_seeds)) for of_seeds in values]}
-
-
-def unseen_dice_scores(readouts: Path, model: str) -> dict[str, float]:
-    """{reader: belief R² of the probe that is fitted and tested on unseen dice} of one model's file."""
-    scores_of_readers = json.loads((readouts / "unseen_dice" / f"{model}.json").read_text())["belief R²"]
-    return {reader: float(scores[FIT_AND_TEST_ON_UNSEEN_DICE]) for reader, scores in scores_of_readers.items()}
-
-
-def null_model_summary_on_unseen_dice(readouts: Path, dice_counts: list[int]) -> dict:
-    """The mean and the standard deviation over the seeds, per number of dice."""
-    values = [list(unseen_dice_scores(readouts, f"null-model-K-{dice_count}").values()) for dice_count in dice_counts]
-    return {"rule": NULL_RULE, "K": dice_counts,
-            "mean": [float(np.mean(of_seeds)) for of_seeds in values],
-            "sd": [float(np.std(of_seeds)) for of_seeds in values]}
+    means = []
+    deviations = []
+    for dice_count in NULL_MODEL_DICE_COUNTS:
+        path = readouts / "dice_long_runs" / "null_model" / f"K-{dice_count}.json"
+        scores_of_seeds = json.loads(path.read_text())["seeds"].values()
+        values = [scores[quantity] for scores in scores_of_seeds]
+        means.append(float(np.mean(values)))
+        deviations.append(float(np.std(values)))
+    return {"rule": NULL_RULE, "K": NULL_MODEL_DICE_COUNTS, "mean": means, "sd": deviations}
 
 
 def dice_data(readouts: Path) -> dict:
-    def values(source: str, quantity: str, models: list[str]) -> list[float]:
-        """source: "trained", "untrained", "counts only" or "exact log belief"."""
-        results = [json.loads((readouts / "dice" / f"{model}.json").read_text()) for model in models]
-        return [float(result[source][quantity]) for result in results]
+    belief = {"K": DICE_COUNTS, "trained": {}}
+    directions = {"K": DICE_COUNTS, "trained": {}, "infinite_K": {}}
+    for width in WIDTHS:
+        trained_models = [dice_model_at(readouts, dice_count, width, LAST_STEP) for dice_count in DICE_COUNTS]
+        belief["trained"][str(width)] = [float(model["belief R²"]) for model in trained_models]
+        directions["trained"][str(width)] = [int(model["directions"]) for model in trained_models]
+        directions["infinite_K"][str(width)] = int(dice_model_at(readouts, None, width, LAST_STEP)["directions"])
 
-    models = [f"K-{dice_count}" for dice_count in DICE_COUNTS]
-    belief = {
-        "K": DICE_COUNTS,
-        "trained_128": values("trained", "belief R²", models),
-        "untrained": values("untrained", "belief R²", models),
-        "counts_only": values("counts only", "belief R²", models),
-        "widths": {},
-    }
-    directions = {
-        "K": DICE_COUNTS,
-        "trained_128": values("trained", "directions", models),
-        "untrained": values("untrained", "directions", models),
-        "exact_log_belief": {"K": DICE_COUNTS, "directions": values("exact log belief", "directions", models)},
-        "infinite_K": values("trained", "directions", ["continuous"])[0],
-        "widths": {},
-    }
-    for width, dice_counts in WIDER_MODELS.items():
-        wider_models = [f"K-{dice_count}-width-{width}" for dice_count in dice_counts]
-        belief["widths"][str(width)] = {"K": dice_counts, "r_squared": values("trained", "belief R²", wider_models)}
-        directions["widths"][str(width)] = {"K": dice_counts, "directions": values("trained", "directions", wider_models)}
-    belief["null_model"] = null_model_summary(readouts, "belief R²")
-    belief["trained_128_unseen_dice"] = [unseen_dice_scores(readouts, f"K-{dice_count}-seed-0")["trained"]
-                                         for dice_count in DICE_COUNTS]
-    belief["null_model_unseen_dice"] = null_model_summary_on_unseen_dice(readouts, belief["null_model"]["K"])
+    untrained_models = [dice_model_at(readouts, dice_count, 128, 0) for dice_count in DICE_COUNTS]
+    belief["untrained"] = [float(model["belief R²"]) for model in untrained_models]
+    directions["untrained"] = [int(model["directions"]) for model in untrained_models]
+
+    belief["counts_only"] = []
+    belief["trained_128_unseen_dice"] = []
+    for dice_count in DICE_COUNTS:
+        scores_of_counts = unseen_dice_scores(readouts, dice_count, "counts only")
+        scores_of_trained_model = unseen_dice_scores(readouts, dice_count, "trained")
+        belief["counts_only"].append(float(scores_of_counts[FIT_AND_TEST_ON_TRAINING_DICE]))
+        belief["trained_128_unseen_dice"].append(float(scores_of_trained_model[FIT_AND_TEST_ON_UNSEEN_DICE]))
+
+    exact_log_belief = json.loads((readouts / "dice_long_runs" / "exact_log_belief.json").read_text())["directions"]
+    directions["exact_log_belief"] = {"K": DICE_COUNTS,
+                                      "directions": [exact_log_belief[str(dice_count)] for dice_count in DICE_COUNTS]}
+
+    belief["null_model"] = null_model_summary(readouts, FIT_AND_TEST_ON_TRAINING_DICE)
+    belief["null_model_unseen_dice"] = null_model_summary(readouts, FIT_AND_TEST_ON_UNSEEN_DICE)
     directions["null_model"] = null_model_summary(readouts, "directions")
     return {"belief_r_squared": belief, "directions_95": directions}
 

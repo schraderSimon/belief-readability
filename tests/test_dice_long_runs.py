@@ -7,16 +7,22 @@ import torch
 from belief_readability.null_model.null_model import random_network
 from belief_readability.probes import activations
 from experiments import dice_long_runs
-from experiments.dice import READOUT_POSITIONS, READOUT_SEQUENCES, Condition, ReadoutData
+from experiments.dice import READOUT_POSITIONS, READOUT_SEQUENCES, Condition, ReadoutData, null_model_of
 from experiments.dice_long_runs import (
     AFFINE,
     AFFINE_ON_FITTING_SEQUENCES,
+    DirectionSums,
     FittingSums,
     affine_maps,
     affine_probe_on_both_kinds_of_dice,
     counts_as_features,
     features_of_model,
+    features_of_null_model,
+    file_name,
     long_run,
+    long_runs,
+    markdown_table,
+    path_of_null_model,
     scores_on_training_dice,
     unseen_dice_rolls,
 )
@@ -89,3 +95,48 @@ def test_long_runs_are_trained_for_300k_steps_with_seed_1():
     assert (condition.number_of_dice, condition.width, condition.fixed_steps, condition.seed) == (5000, 512, 300_000, 1)
     assert condition.run_directory.parts[-2:] == ("dice-K-5000-width-512-steps-300000", "seed-1")
     assert long_run("continuous-width-256").number_of_dice is None
+
+
+def test_the_36_long_runs():
+    names = [condition.name for condition in long_runs()]
+    assert len(names) == 36 and len(set(names)) == 36
+    assert names[:2] == ["K-2-steps-300000", "K-5-steps-300000"]
+    assert names[11] == "continuous-steps-300000" and names[-1] == "continuous-width-512-steps-300000"
+    assert {condition.seed for condition in long_runs()} == {1}
+
+
+def test_file_names_say_when_the_sequences_are_not_16000():
+    assert file_name(long_run("K-100-width-512"), 16000) == "K-100-width-512-steps-300000-seed-1.json"
+    assert file_name(long_run("K-100"), 2000) == "K-100-steps-300000-seed-1-2000-sequences.json"
+    assert path_of_null_model(10, 16000).name == "K-10.json"
+    assert path_of_null_model(10, 2000).name == "K-10-2000-sequences.json"
+
+
+def test_markdown_table_of_the_docstring_example():
+    lines = markdown_table("Counts only", ["K", "A"], [["2", "0.716"]])
+    assert lines == ["## Counts only", "", "| K | A |", "|---|---|", "| 2 | 0.716 |", ""]
+
+
+def test_null_model_features_give_the_scores_of_the_readout_that_holds_all_sequences():
+    """The null model for K = 4 with one random network, 300 sequences of each kind of dice: A and the directions
+    against experiments/dice.py, B against the same probe on all unseen-dice sequences at once."""
+    number_of_dice = 4
+    seed = 0
+    null_model = null_model_of(number_of_dice)
+    network = random_network(Condition(number_of_dice).model_config, seed, "cpu")
+    training_dice_rolls = readout_rolls(number_of_dice, READOUT_SEQUENCES)[:300]
+    unseen_rolls = unseen_dice_rolls(300)
+    direction_sums = DirectionSums(128, "cpu")
+    features_of = features_of_null_model(null_model, network, seed, "cpu", "cpu")
+    scores = affine_probe_on_both_kinds_of_dice(features_of, number_of_dice, training_dice_rolls, unseen_rolls, "cpu",
+                                                direction_sums)
+    expected = {}
+    rolls_of_probe = {FIT_AND_TEST_ON_TRAINING_DICE: training_dice_rolls, FIT_AND_TEST_ON_UNSEEN_DICE: unseen_rolls}
+    for probe, rolls in rolls_of_probe.items():
+        data = ReadoutData(number_of_dice, rolls)
+        fixed = null_model.fixed_attention(network, seed, null_model.predictions(data.inputs), "cpu")
+        residual_stream = activations(network, data.inputs, READOUT_POSITIONS, "cpu", fixed)
+        expected[probe] = data.scores_of(residual_stream)
+    for probe in expected:
+        np.testing.assert_allclose(scores[probe], expected[probe]["belief R²"], rtol=1e-7, err_msg=probe)
+    assert direction_sums.directions_used() == expected[FIT_AND_TEST_ON_TRAINING_DICE]["directions"]
