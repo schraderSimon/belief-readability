@@ -11,6 +11,7 @@ from experiments.dice import READOUT_POSITIONS, READOUT_SEQUENCES, Condition, Re
 from experiments.dice_long_runs import (
     AFFINE,
     AFFINE_ON_FITTING_SEQUENCES,
+    READOUT_SEQUENCES_BY_DEFAULT,
     DirectionSums,
     FittingSums,
     affine_maps,
@@ -105,10 +106,11 @@ def test_the_36_long_runs():
     assert {condition.seed for condition in long_runs()} == {1}
 
 
-def test_file_names_say_when_the_sequences_are_not_16000():
-    assert file_name(long_run("K-100-width-512"), 16000) == "K-100-width-512-steps-300000-seed-1.json"
+def test_file_names_end_with_the_number_of_sequences():
+    assert READOUT_SEQUENCES_BY_DEFAULT == 64000
+    assert file_name(long_run("K-100-width-512"), 64000) == "K-100-width-512-steps-300000-seed-1-64000-sequences.json"
     assert file_name(long_run("K-100"), 2000) == "K-100-steps-300000-seed-1-2000-sequences.json"
-    assert path_of_null_model(10, 16000).name == "K-10.json"
+    assert path_of_null_model(10, 16000).name == "K-10-16000-sequences.json"
     assert path_of_null_model(10, 2000).name == "K-10-2000-sequences.json"
 
 

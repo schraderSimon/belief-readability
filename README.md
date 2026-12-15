@@ -11,7 +11,7 @@ to read the exact beliefs about these hidden states from the residual stream aft
 |---|---|
 | `experiments/interleaving.py` | Independent MRRXOR generators take turns, in a fixed order or sometimes in another one. |
 | `experiments/dice.py` | Every sequence is rolled with one of K biased dice; the belief is over the dice. Training, and the readout with 2000 sequences. |
-| `experiments/dice_long_runs.py` | The readouts behind the dice figure and tables: the models trained for 300,000 steps, read with 16000 sequences, also on unseen dice; the null model. |
+| `experiments/dice_long_runs.py` | The readouts behind the dice figure and tables: the models trained for 300,000 steps, read with many sequences (64000 by default), also on unseen dice; the null model. |
 | `experiments/unseen_dice.py` | The dice models read on sequences rolled with dice outside the pool; the target stays the belief over the K dice (2000 sequences). |
 | `experiments/dice_readout_size.py` | The dice probe with 16000 readout sequences instead of 2000: with many dice the held-out R² depends on their number. |
 | `experiments/mess3.py` | The interleaving experiment with Mess3 processes. |
@@ -41,7 +41,7 @@ Train a model, read it out, and read out the null model:
 written to `runs`, readouts to `results`. Trained models are not included; the long interleaving runs take hours on a GPU.
 
 The dice figure and the dice tables come from models trained for 300,000 steps without early stopping (seed 1):
-K = 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000 and K = ∞ at widths 128, 256 and 512, read with 16000 sequences:
+K = 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000 and K = ∞ at widths 128, 256 and 512:
 
     uv run python -m experiments.dice train K-100-width-512 --steps 300000 --seed 1
     uv run python -m experiments.dice_long_runs over-training K-100-width-512
@@ -50,7 +50,12 @@ K = 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000 and K = ∞ at widths 128,
     uv run python -m experiments.dice_long_runs exact-log-belief
     uv run python -m experiments.dice_long_runs table
 
-Their numbers are in `figures/readouts/dice_long_runs/table.md`. The width-128 runs at K = 100 to 5000 were trained with
+The readout commands use 64000 sequences by default. The saved readouts and the figures were made with 16000
+(`--sequences 16000` before the command); their numbers are in
+`figures/readouts/dice_long_runs/table-16000-sequences.md`. With 16000 sequences the belief R² at K = 2000 and 5000 still depends on the number of sequences. To draw the figures
+from readouts with 64000 sequences, copy them into `figures/readouts/dice_long_runs` and set the number of sequences at
+the top of `figures/extract_figure_data.py`, `figures/unseen_dice_loss_figure.py` and
+`figures/dice_readout_size_figure.py`. The width-128 runs at K = 100 to 5000 were trained with
 the TransformerLens model that the native model replaced, the other 30 with the native model; the hyperparameters are
 the same. Earlier dice runs (seed 0, at most 100,000 steps for K >= 100 and 50,000 otherwise, stopped early below an
 excess loss of 1e-4) are no longer shown anywhere; their readouts, with 2000 sequences, are in this repository's

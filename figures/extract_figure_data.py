@@ -3,13 +3,14 @@
 Sources: the readouts that the experiments write, in the same folders as in `results`:
     interleaving/<schedule>/<model>/step_<last step>.json    per-position-probe R² of the trained models
     null_model/interleaving.json                             the null model, covariance rule, 5 seeds
-    dice_long_runs/over_training/<model>-seed-1.json         belief R² and directions of the dice models trained for
+    dice_long_runs/over_training/<model>-seed-1-<size>.json  belief R² and directions of the dice models trained for
                                                              300,000 steps, at every saved step (0: untrained)
-    dice_long_runs/unseen_dice/<model>-seed-1.json           belief R² on sequences rolled with dice outside the pool,
+    dice_long_runs/unseen_dice/<model>-seed-1-<size>.json    belief R² on sequences rolled with dice outside the pool,
                                                              and of the six face counts
-    dice_long_runs/null_model/K-<K>.json                     the null model on the dice, 5 seeds
-    dice_long_runs/exact_log_belief.json                     directions of the exact log belief
-The saved readouts are in figures/readouts. All dice readouts use 16000 sequences (experiments/dice_long_runs.py).
+    dice_long_runs/null_model/K-<K>-<size>.json              the null model on the dice, 5 seeds
+    dice_long_runs/exact_log_belief-<size>.json              directions of the exact log belief
+The saved readouts are in figures/readouts. <size> is e.g. "16000-sequences": the dice readouts are taken with
+DICE_READOUT_SEQUENCES sequences (experiments/dice_long_runs.py).
 
 Usage: python figures/extract_figure_data.py [folder of the readouts, e.g. results]
 Writes interleaving_figure_data.json and dice_figure_data.json next to this script.
@@ -26,6 +27,9 @@ DICE_COUNTS = [2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000]
 WIDTHS = [128, 256, 512]
 NULL_MODEL_DICE_COUNTS = [4, 10, 100, 1000, 5000]
 LAST_STEP = 300_000
+# The saved dice readouts were made with 16000 sequences. experiments/dice_long_runs.py now reads with 64000 by
+# default; set this to 64000 once those readouts are in the folder.
+DICE_READOUT_SEQUENCES = 16000
 # The probes' names in experiments/unseen_dice.py
 FIT_AND_TEST_ON_TRAINING_DICE = "fit and test on training dice"
 FIT_AND_TEST_ON_UNSEEN_DICE = "fit and test on unseen dice"
@@ -63,11 +67,12 @@ def interleaving_data(readouts: Path) -> dict:
 
 
 def name_of_dice_model(dice_count: int | None, width: int) -> str:
-    """The file name, without ".json", of a dice model trained for 300,000 steps; None is K = ∞.
-    E.g. (100, 128) -> "K-100-steps-300000-seed-1", (None, 256) -> "continuous-width-256-steps-300000-seed-1"."""
+    """The file name, without ".json", of the readouts of a dice model trained for 300,000 steps; None is K = ∞.
+    E.g. (100, 128) -> "K-100-steps-300000-seed-1-16000-sequences",
+    (None, 256) -> "continuous-width-256-steps-300000-seed-1-16000-sequences"."""
     dice_part = "continuous" if dice_count is None else f"K-{dice_count}"
     width_part = "" if width == 128 else f"-width-{width}"
-    return f"{dice_part}{width_part}-steps-{LAST_STEP}-seed-1"
+    return f"{dice_part}{width_part}-steps-{LAST_STEP}-seed-1-{DICE_READOUT_SEQUENCES}-sequences"
 
 
 def dice_model_at(readouts: Path, dice_count: int | None, width: int, step: int) -> dict:
@@ -90,7 +95,8 @@ def null_model_summary(readouts: Path, quantity: str) -> dict:
     means = []
     deviations = []
     for dice_count in NULL_MODEL_DICE_COUNTS:
-        path = readouts / "dice_long_runs" / "null_model" / f"K-{dice_count}.json"
+        file_name = f"K-{dice_count}-{DICE_READOUT_SEQUENCES}-sequences.json"
+        path = readouts / "dice_long_runs" / "null_model" / file_name
         scores_of_seeds = json.loads(path.read_text())["seeds"].values()
         values = [scores[quantity] for scores in scores_of_seeds]
         means.append(float(np.mean(values)))
@@ -119,7 +125,8 @@ def dice_data(readouts: Path) -> dict:
         belief["counts_only"].append(float(scores_of_counts[FIT_AND_TEST_ON_TRAINING_DICE]))
         belief["trained_128_unseen_dice"].append(float(scores_of_trained_model[FIT_AND_TEST_ON_UNSEEN_DICE]))
 
-    exact_log_belief = json.loads((readouts / "dice_long_runs" / "exact_log_belief.json").read_text())["directions"]
+    exact_log_belief_path = readouts / "dice_long_runs" / f"exact_log_belief-{DICE_READOUT_SEQUENCES}-sequences.json"
+    exact_log_belief = json.loads(exact_log_belief_path.read_text())["directions"]
     directions["exact_log_belief"] = {"K": DICE_COUNTS,
                                       "directions": [exact_log_belief[str(dice_count)] for dice_count in DICE_COUNTS]}
 

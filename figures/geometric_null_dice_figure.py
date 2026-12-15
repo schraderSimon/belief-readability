@@ -16,6 +16,7 @@ from paper_style import TEXT_WIDTH_IN, apply_style, save
 RESULTS = Path(__file__).parents[1] / "results"
 DICE_COUNTS_OF_NULL_MODELS = [2, 4, 5, 6, 7, 8, 9, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000]
 DICE_COUNTS_OF_TRAINED_MODELS = [2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000]
+READOUT_SEQUENCES_OF_TRAINED_MODELS = 16000  # experiments/dice_long_runs.py now reads with 64000 by default
 LABELLED_DICE_COUNTS = [2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000]
 STYLE_OF_RULE = {  # rule: label, colour, marker
     "covariance": ("null, covariance rule", "#0072B2", "s"),
@@ -25,7 +26,8 @@ STYLE_OF_RULE = {  # rule: label, colour, marker
 
 
 def trained_r_squared(number_of_dice):
-    path = RESULTS / f"dice_long_runs/over_training/K-{number_of_dice}-steps-300000-seed-1.json"
+    file_name = f"K-{number_of_dice}-steps-300000-seed-1-{READOUT_SEQUENCES_OF_TRAINED_MODELS}-sequences.json"
+    path = RESULTS / "dice_long_runs" / "over_training" / file_name
     return json.loads(path.read_text())["models"][-1]["belief R²"]
 
 

@@ -29,8 +29,8 @@ FIT_AND_TEST_ON_TRAINING_DICE = "fit and test on training dice"  # the probe's n
 
 
 def size_part_of(number_of_sequences: int) -> str:
-    """What a file's name says about its readout sequences: nothing for 16000, "-2000-sequences" for 2000."""
-    return "" if number_of_sequences == MANY_SEQUENCES else f"-{number_of_sequences}-sequences"
+    """What a file's name says about its readout sequences, e.g. "-2000-sequences"."""
+    return f"-{number_of_sequences}-sequences"
 
 
 def series_of_reader(width: int, reader: str, number_of_sequences: int) -> list[float]:

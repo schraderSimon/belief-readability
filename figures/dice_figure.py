@@ -2,9 +2,10 @@
 the variance, as functions of K.
 
 Reads dice_figure_data.json (made by extract_figure_data.py). Every model is trained for 300,000 steps and read with
-16000 sequences (experiments/dice_long_runs.py). Final-layer residual stream; (a) held-out R² of an
-affine probe shared across positions 8-63, positions whose largest belief exceeds 0.99 left out; (b) principal
-components holding 95% of the variance (each position's mean removed). Null model: mean ± s.d. over 5 seeds.
+the number of sequences set there, 16000 for the saved readouts (experiments/dice_long_runs.py). Final-layer residual
+stream; (a) held-out R² of an affine probe shared across positions 8-63, positions whose largest belief exceeds 0.99
+left out; (b) principal components holding 95% of the variance (each position's mean removed). Null model: mean ±
+s.d. over 5 seeds.
 Open markers in (a): the same probe fitted and tested on sequences rolled with dice outside the pool, the target still
 the belief over the K dice (experiments/unseen_dice.py).
 Usage: python dice_figure.py [output.png]
