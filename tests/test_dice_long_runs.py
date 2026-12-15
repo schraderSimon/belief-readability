@@ -5,7 +5,7 @@ import numpy as np
 import torch
 
 from belief_readability.null_model.null_model import random_network
-from belief_readability.probes import activations
+from belief_readability.probes import activations, directions_used
 from experiments import dice_long_runs
 from experiments.dice import READOUT_POSITIONS, READOUT_SEQUENCES, Condition, ReadoutData, null_model_of
 from experiments.dice_long_runs import (
@@ -17,6 +17,7 @@ from experiments.dice_long_runs import (
     affine_maps,
     affine_probe_on_both_kinds_of_dice,
     counts_as_features,
+    directions_of,
     features_of_model,
     features_of_null_model,
     file_name,
@@ -120,18 +121,20 @@ def test_markdown_table_of_the_docstring_example():
 
 
 def test_null_model_features_give_the_scores_of_the_readout_that_holds_all_sequences():
-    """The null model for K = 4 with one random network, 300 sequences of each kind of dice: A and the directions
-    against experiments/dice.py, B against the same probe on all unseen-dice sequences at once."""
+    """The null model for K = 4 with one random network, 300 sequences of each kind of dice: A against
+    experiments/dice.py, B against the same probe on all unseen-dice sequences at once, and the directions on
+    either kind of sequences."""
     number_of_dice = 4
     seed = 0
     null_model = null_model_of(number_of_dice)
     network = random_network(Condition(number_of_dice).model_config, seed, "cpu")
     training_dice_rolls = readout_rolls(number_of_dice, READOUT_SEQUENCES)[:300]
     unseen_rolls = unseen_dice_rolls(300)
-    direction_sums = DirectionSums(128, "cpu")
+    direction_sums_of_training_dice = DirectionSums(128, "cpu")
+    direction_sums_of_unseen_dice = DirectionSums(128, "cpu")
     features_of = features_of_null_model(null_model, network, seed, "cpu", "cpu")
     scores = affine_probe_on_both_kinds_of_dice(features_of, number_of_dice, training_dice_rolls, unseen_rolls, "cpu",
-                                                direction_sums)
+                                                direction_sums_of_training_dice, direction_sums_of_unseen_dice)
     expected = {}
     rolls_of_probe = {FIT_AND_TEST_ON_TRAINING_DICE: training_dice_rolls, FIT_AND_TEST_ON_UNSEEN_DICE: unseen_rolls}
     for probe, rolls in rolls_of_probe.items():
@@ -141,4 +144,19 @@ def test_null_model_features_give_the_scores_of_the_readout_that_holds_all_seque
         expected[probe] = data.scores_of(residual_stream)
     for probe in expected:
         np.testing.assert_allclose(scores[probe], expected[probe]["belief R²"], rtol=1e-7, err_msg=probe)
-    assert direction_sums.directions_used() == expected[FIT_AND_TEST_ON_TRAINING_DICE]["directions"]
+    directions_on_training_dice = direction_sums_of_training_dice.directions_used()
+    directions_on_unseen_dice = direction_sums_of_unseen_dice.directions_used()
+    assert directions_on_training_dice == expected[FIT_AND_TEST_ON_TRAINING_DICE]["directions"]
+    assert directions_on_unseen_dice == expected[FIT_AND_TEST_ON_UNSEEN_DICE]["directions"]
+
+
+def test_directions_on_unseen_dice_without_a_belief():
+    """directions_of for a model of K = ∞, where there is no belief over finitely many dice: an untrained network of
+    width 128 on 300 unseen-dice sequences, against probes.directions_used on all of its activations at once."""
+    condition = long_run("continuous")
+    network = random_network(condition.model_config, 0, "cpu")
+    unseen_rolls = unseen_dice_rolls(300)
+    features_of = features_of_model(network, "cpu", "cpu")
+    directions = directions_of(features_of, condition.width, condition.number_of_dice, unseen_rolls, "cpu")
+    residual_stream = activations(network, ReadoutData(4, unseen_rolls).inputs, READOUT_POSITIONS, "cpu")
+    assert directions == directions_used(residual_stream)
