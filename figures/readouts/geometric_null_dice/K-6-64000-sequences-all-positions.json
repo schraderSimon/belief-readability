@@ -1,0 +1,113 @@
+{
+ "geometric": {
+  "seed 0": {
+   "fitting sequences of training dice": 0.9338981796354018,
+   "fit and test on training dice": 0.933810578164364,
+   "fitting sequences of unseen dice": 0.9112722642322146,
+   "fit and test on unseen dice": 0.9111961889825471,
+   "fit on training dice, test on unseen dice": 0.9050451426983516
+  },
+  "seed 1": {
+   "fitting sequences of training dice": 0.9132688978272051,
+   "fit and test on training dice": 0.9130553256939294,
+   "fitting sequences of unseen dice": 0.8849249163077633,
+   "fit and test on unseen dice": 0.8849604783278318,
+   "fit on training dice, test on unseen dice": 0.8776961725578379
+  },
+  "seed 2": {
+   "fitting sequences of training dice": 0.9265285441542512,
+   "fit and test on training dice": 0.9262694102066511,
+   "fitting sequences of unseen dice": 0.9023096267683153,
+   "fit and test on unseen dice": 0.9021426595445097,
+   "fit on training dice, test on unseen dice": 0.8947921999962806
+  },
+  "seed 3": {
+   "fitting sequences of training dice": 0.9325999555804495,
+   "fit and test on training dice": 0.9323901923767484,
+   "fitting sequences of unseen dice": 0.910295367827279,
+   "fit and test on unseen dice": 0.9105896361004645,
+   "fit on training dice, test on unseen dice": 0.9017568451162669
+  },
+  "seed 4": {
+   "fitting sequences of training dice": 0.9219485742310464,
+   "fit and test on training dice": 0.9217669990060372,
+   "fitting sequences of unseen dice": 0.9016258564446616,
+   "fit and test on unseen dice": 0.901578489354299,
+   "fit on training dice, test on unseen dice": 0.8963819184200448
+  }
+ },
+ "no attention": {
+  "seed 0": {
+   "fitting sequences of training dice": 0.8102906067003799,
+   "fit and test on training dice": 0.8099487517357942,
+   "fitting sequences of unseen dice": 0.7856970586942629,
+   "fit and test on unseen dice": 0.7854201090718822,
+   "fit on training dice, test on unseen dice": 0.7706252151528936
+  },
+  "seed 1": {
+   "fitting sequences of training dice": 0.7846020505232065,
+   "fit and test on training dice": 0.7836450818173424,
+   "fitting sequences of unseen dice": 0.7520591546841899,
+   "fit and test on unseen dice": 0.7518796425863188,
+   "fit on training dice, test on unseen dice": 0.7383022717923664
+  },
+  "seed 2": {
+   "fitting sequences of training dice": 0.8095668178581472,
+   "fit and test on training dice": 0.8089495078635047,
+   "fitting sequences of unseen dice": 0.7797702289047914,
+   "fit and test on unseen dice": 0.7795133630721383,
+   "fit on training dice, test on unseen dice": 0.7683546125285106
+  },
+  "seed 3": {
+   "fitting sequences of training dice": 0.8118486846595936,
+   "fit and test on training dice": 0.811400684909315,
+   "fitting sequences of unseen dice": 0.7849388962299607,
+   "fit and test on unseen dice": 0.7852522627286436,
+   "fit on training dice, test on unseen dice": 0.7673213082670716
+  },
+  "seed 4": {
+   "fitting sequences of training dice": 0.7972582850325025,
+   "fit and test on training dice": 0.7962184824064533,
+   "fitting sequences of unseen dice": 0.7756215711357439,
+   "fit and test on unseen dice": 0.775767193511014,
+   "fit on training dice, test on unseen dice": 0.7597423339826331
+  }
+ },
+ "covariance": {
+  "seed 0": {
+   "fitting sequences of training dice": 0.9260940212907687,
+   "fit and test on training dice": 0.9257674120729483,
+   "fitting sequences of unseen dice": 0.8827423047003244,
+   "fit and test on unseen dice": 0.8828867098842752,
+   "fit on training dice, test on unseen dice": 0.8643856569411583
+  },
+  "seed 1": {
+   "fitting sequences of training dice": 0.9188125459456643,
+   "fit and test on training dice": 0.9190678144047807,
+   "fitting sequences of unseen dice": 0.8764794658657098,
+   "fit and test on unseen dice": 0.8765057487831341,
+   "fit on training dice, test on unseen dice": 0.8593853222333251
+  },
+  "seed 2": {
+   "fitting sequences of training dice": 0.924205124713817,
+   "fit and test on training dice": 0.9242206132139481,
+   "fitting sequences of unseen dice": 0.8802674260609431,
+   "fit and test on unseen dice": 0.8802818585435034,
+   "fit on training dice, test on unseen dice": 0.8619605369090728
+  },
+  "seed 3": {
+   "fitting sequences of training dice": 0.9231207789233714,
+   "fit and test on training dice": 0.9230812467657661,
+   "fitting sequences of unseen dice": 0.8819172353050202,
+   "fit and test on unseen dice": 0.8817947093115103,
+   "fit on training dice, test on unseen dice": 0.8636769499850574
+  },
+  "seed 4": {
+   "fitting sequences of training dice": 0.9313178491983054,
+   "fit and test on training dice": 0.9310987862646447,
+   "fitting sequences of unseen dice": 0.8960116844972841,
+   "fit and test on unseen dice": 0.8958413179837211,
+   "fit on training dice, test on unseen dice": 0.8808888544054496
+  }
+ }
+}

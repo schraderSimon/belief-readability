@@ -63,4 +63,4 @@ def draw():
 
 if __name__ == "__main__":
     apply_style()
-    save(draw(), sys.argv[1] if len(sys.argv) > 1 else "geometric_null_dice.png")
+    save(draw(), sys.argv[1] if len(sys.argv) > 1 else "geometric_null_dice.png", margin_in=0.04)
