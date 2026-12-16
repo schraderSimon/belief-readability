@@ -71,6 +71,7 @@ from belief_readability.processes.dice import (
     dice_pool,
     exact_next_roll,
     model_inputs,
+    rolls_of_inputs,
     sample_rolls,
 )
 from belief_readability.settings import RESULTS_DIRECTORY
@@ -184,6 +185,28 @@ def batches_of(rolls: np.ndarray, sequences: np.ndarray, number_of_dice: int | N
             else:
                 batch.is_kept = (largest_belief <= largest_belief_read).to(torch.float64)
         yield batch
+
+
+def exact_next_roll_on_device(rolls: np.ndarray, number_of_dice: int, device: str) -> np.ndarray:
+    """processes.dice.exact_next_roll [sequence, position, face], computed on the device: with 5000 dice and 64000
+    sequences the original takes half an hour on one CPU core, and the null model needs it for every random network."""
+    dice = torch.tensor(dice_pool()[:number_of_dice], device=device)  # [die, face]
+    log_dice = torch.log(dice)
+    next_roll_of_batches = []
+    for start in range(0, len(rolls), SEQUENCES_PER_BATCH):
+        counts = torch.as_tensor(counts_seen(rolls[start: start + SEQUENCES_PER_BATCH]), device=device)
+        unnormalised = einsum(counts, log_dice, "sequence position face, die face -> sequence position die")
+        belief = torch.softmax(unnormalised, dim=-1)
+        next_roll = einsum(belief, dice, "sequence position die, die face -> sequence position face")
+        next_roll_of_batches.append(next_roll.cpu().numpy())
+    return np.concatenate(next_roll_of_batches)
+
+
+def exact_next_token_on_device(inputs: np.ndarray, number_of_dice: int, device: str) -> np.ndarray:
+    """processes.dice.exact_next_token_of_inputs [sequence, position, token], computed on the device."""
+    next_roll = exact_next_roll_on_device(rolls_of_inputs(inputs), number_of_dice, device)
+    beginning_token = np.zeros((*next_roll.shape[:2], 1))
+    return np.concatenate([next_roll, beginning_token], axis=-1)
 
 
 def features_of_model(model: Transformer, model_device: str, sums_device: str) -> FeaturesOf:
@@ -655,7 +678,7 @@ def read_unseen_dice(condition: Condition, settings: ReadoutSettings) -> None:
     losses_path.parent.mkdir(parents=True, exist_ok=True)
     log_predictions = {
         MODEL: model_log_predictions(trained_model, unseen_rolls, model_device),
-        BAYES_OVER_THE_DICE: np.log(exact_next_roll(unseen_rolls, number_of_dice)),
+        BAYES_OVER_THE_DICE: np.log(exact_next_roll_on_device(unseen_rolls, number_of_dice, device)),
         INFINITE_DICE_RULE: np.log(exact_next_roll(unseen_rolls, INFINITELY_MANY)),
     }
     losses = {prediction: loss_at_readout_positions(unseen_rolls, log_prediction)
@@ -707,6 +730,7 @@ def read_null_model(number_of_dice: int, settings: ReadoutSettings) -> None:
     if path.exists():
         results = json.loads(path.read_text())
     null_model = null_model_of(number_of_dice)
+    null_model.next_token_of = lambda inputs: exact_next_token_on_device(inputs, number_of_dice, device)
     model_config = Condition(number_of_dice).model_config
     training_dice_rolls = readout_rolls(number_of_dice, settings.number_of_sequences)
     unseen_rolls = unseen_dice_rolls(settings.number_of_sequences)

@@ -44,7 +44,7 @@ The dice figure and the dice tables come from models trained for 300,000 steps w
 K = 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000 and K = ∞ at widths 128, 256 and 512:
 
     uv run python -m experiments.dice train K-100-width-512 --steps 300000 --seed 1
-    uv run python -m experiments.dice_long_runs over-training K-100-width-512
+    uv run python -m experiments.dice_long_runs over-training --checkpoints-only K-100-width-512
     uv run python -m experiments.dice_long_runs unseen-dice K-100-width-512
     uv run python -m experiments.dice_long_runs null-model
     uv run python -m experiments.dice_long_runs exact-log-belief
@@ -56,13 +56,11 @@ every K. Its belief R² is that of a probe fitted and tested on these sequences,
 belief is still the one over the K dice of the pool. `unseen-dice`, `null-model` and `exact-log-belief` write these
 numbers (`unseen-dice continuous` writes the directions of the K = ∞ models).
 
-The readout commands use 64000 sequences by default. These readouts have not been run yet, so
-`figures/extract_figure_data.py` cannot make the dice figure's data: copy `results/dice_long_runs` into
-`figures/readouts/dice_long_runs` once they exist. The saved readouts were made with 16000 sequences
-(`--sequences 16000` before the command) and have no directions on unseen dice; their numbers are in
-`figures/readouts/dice_long_runs/table-16000-sequences.md`, and `figures/unseen_dice_loss_figure.py` and
-`figures/dice_readout_size_figure.py` draw from them (the number of sequences is set at the top of each script). With
-16000 sequences the belief R² at K = 2000 and 5000 still depends on the number of sequences.
+The readouts use 64000 sequences and, for every K, all input positions 8-63. Their numbers are in
+`figures/readouts/dice_long_runs/table-64000-sequences-all-positions.md`. The earlier readouts left out the positions at
+which one die has a belief above 0.99, which are many for small K, and used 16000 sequences
+(`table-16000-sequences.md`, and the files that end with `-16000-sequences`); `--leave-out-certain-positions` before the
+command brings the rule back. `comparison-of-positions.md`, written by `compare`, shows the belief R² before and after.
 
 The width-128 runs at K = 100 to 5000 were trained with
 the TransformerLens model that the native model replaced, the other 30 with the native model; the hyperparameters are
@@ -92,7 +90,7 @@ the belief of the unchanged history when a roll is replaced, so the sums over th
 The figures are drawn from the saved readouts in `figures/readouts`, so they need no training:
 
     uv run python figures/interleaving_figure.py
-    uv run python figures/dice_figure.py              # needs the 64000-sequence readouts on unseen dice
+    uv run python figures/dice_figure.py
     uv run python figures/unseen_dice_loss_figure.py  # next-roll loss on dice outside the pool
     uv run python figures/dice_readout_size_figure.py # panel (a) of the dice figure with 16000 and with 2000 sequences
     uv run python figures/figure1.py                  # a schematic

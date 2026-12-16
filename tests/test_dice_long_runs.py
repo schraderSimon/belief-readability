@@ -7,6 +7,7 @@ import torch
 
 from belief_readability.null_model.null_model import random_network
 from belief_readability.probes import activations, directions_used
+from belief_readability.processes.dice import exact_next_token_of_inputs, model_inputs
 from experiments import dice_long_runs
 from experiments.dice import (
     LARGEST_BELIEF_READ,
@@ -28,6 +29,7 @@ from experiments.dice_long_runs import (
     affine_probe_on_both_kinds_of_dice,
     counts_as_features,
     directions_of,
+    exact_next_token_on_device,
     features_of_model,
     features_of_null_model,
     file_name,
@@ -172,6 +174,14 @@ def test_null_model_features_give_the_scores_of_the_readout_that_holds_all_seque
     directions_on_unseen_dice = direction_sums_of_unseen_dice.directions_used()
     assert directions_on_training_dice == expected[FIT_AND_TEST_ON_TRAINING_DICE]["directions"]
     assert directions_on_unseen_dice == expected[FIT_AND_TEST_ON_UNSEEN_DICE]["directions"]
+
+
+def test_predictions_on_the_device_are_the_exact_ones():
+    """Against processes/dice.py, with 4 and with 5000 dice."""
+    inputs = model_inputs(unseen_dice_rolls(30))
+    for number_of_dice in [4, 5000]:
+        expected = exact_next_token_of_inputs(inputs, number_of_dice)
+        np.testing.assert_allclose(exact_next_token_on_device(inputs, number_of_dice, "cpu"), expected, rtol=1e-11)
 
 
 def test_directions_on_unseen_dice_without_a_belief():
