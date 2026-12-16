@@ -4,8 +4,8 @@ the variance, as functions of K.
 Reads dice_figure_data.json (made by extract_figure_data.py). Every model is trained for 300,000 steps
 (experiments/dice_long_runs.py). Everything is read on sequences rolled with dice outside the pool, one new die per
 sequence, the same sequences for every K; the belief is still the one over the K dice of the pool. Final-layer
-residual stream; (a) held-out R² of an affine probe shared across positions 8-63, fitted and tested on these
-sequences, positions whose largest belief exceeds 0.99 left out; (b) principal components holding 95% of the variance
+residual stream, input positions 8-63, all of them for every K; (a) held-out R² of an affine probe shared across the
+positions, fitted and tested on these sequences; (b) principal components holding 95% of the variance
 on these sequences (each position's mean removed), on a logarithmic axis. Untrained: the models of widths 128 and
 512 before training. Null model: random networks of width 128, mean ± s.d. over 5 seeds.
 Usage: python dice_figure.py [output.png]

@@ -2,7 +2,7 @@
 
 Belief R² against the number of dice K, for the models of the dice figure (trained for 300,000 steps): held-out R² of
 an affine probe shared across positions 8-63 on the final-layer residual stream, positions whose largest belief exceeds
-0.99 left out. Filled markers and thick lines: the dice figure's values, the probe fitted on 12800 sequences and
+0.99 left out. Filled markers and thick lines: the probe fitted on 12800 sequences and
 tested on 3200. Open markers and thin lines: fitted on 1600 sequences and tested on 400. The untrained models and
 the counts are drawn with 16000 sequences only. Null model: mean ± s.d. over 5 seeds.
 
@@ -97,7 +97,7 @@ def draw():
                Line2D([], [], color=NULL_COLOUR, marker="D", ms=3.5, lw=0, label="null model"),
                Line2D([], [], color=UNTRAINED_COLOUR, ls=":", lw=1.5, label="untrained"),
                Line2D([], [], color="black", ls="--", lw=1, label="counts only"),
-               Line2D([], [], color="#444444", marker="o", ms=3.5, lw=1.5, label="16000 sequences (dice figure)"),
+               Line2D([], [], color="#444444", marker="o", ms=3.5, lw=1.5, label="16000 sequences"),
                Line2D([], [], color="#444444", marker="o", ms=4, lw=0.8, markerfacecolor="white",
                       label="2000 sequences")]
     figure.legend(handles=handles, loc="lower center", ncol=2, frameon=False, fontsize=9, bbox_to_anchor=(0.5, -0.02),

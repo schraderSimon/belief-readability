@@ -3,7 +3,7 @@ seen), for K = 10, 100, 1000 and 5000 training dice.
 
 Three predictions: the trained model (width 128, 300,000 steps), Bayes over the K dice (exact if the die were one of
 the K), and the infinite-dice rule (3 + c_j) / (18 + n), which is exact for a new die. Top row: the loss, the mean of
--log P(next roll) over the readout sequences (16000 for the saved readouts). Bottom row: the same loss minus the
+-log P(next roll) over 64000 readout sequences. Bottom row: the same loss minus the
 infinite-dice rule's, on the same rolls, which removes most of the noise of the rolls.
 
 Reads readouts/dice_long_runs/losses (made by experiments/dice_long_runs.py).
@@ -20,7 +20,7 @@ from matplotlib.lines import Line2D
 from paper_style import TEXT_WIDTH_IN, apply_style, save
 
 LOSSES = Path(__file__).parent / "readouts" / "dice_long_runs" / "losses"
-READOUT_SEQUENCES = 16000  # of the saved readouts; experiments/dice_long_runs.py now reads with 64000 by default
+READOUT = "64000-sequences-all-positions"  # the default of experiments/dice_long_runs.py
 MODEL = "model"
 BAYES_OVER_THE_DICE = "Bayes over the K dice"
 INFINITE_DICE_RULE = "infinite-dice rule"
@@ -35,7 +35,7 @@ STYLE = {
 
 def losses_of(number_of_dice: int) -> tuple[np.ndarray, dict[str, np.ndarray]]:
     """(input positions, {line: its loss at every position}) of one number of dice."""
-    file_name = f"K-{number_of_dice}-steps-300000-seed-1-{READOUT_SEQUENCES}-sequences.json"
+    file_name = f"K-{number_of_dice}-steps-300000-seed-1-{READOUT}.json"
     saved = json.loads((LOSSES / file_name).read_text())
     losses = {line: np.array(saved["next-roll loss"][line]) for line in STYLE}
     return np.array(saved["input positions"]), losses

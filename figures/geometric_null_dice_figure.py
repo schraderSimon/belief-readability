@@ -16,7 +16,7 @@ from paper_style import TEXT_WIDTH_IN, apply_style, save
 RESULTS = Path(__file__).parents[1] / "results"
 DICE_COUNTS_OF_NULL_MODELS = [2, 4, 5, 6, 7, 8, 9, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000]
 DICE_COUNTS_OF_TRAINED_MODELS = [2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000]
-READOUT_SEQUENCES_OF_TRAINED_MODELS = 16000  # experiments/dice_long_runs.py now reads with 64000 by default
+READOUT_SEQUENCES_OF_TRAINED_MODELS = 16000  # with the 0.99 rule, as the null models here
 LABELLED_DICE_COUNTS = [2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000]
 STYLE_OF_RULE = {  # rule: label, colour, marker
     "covariance": ("null, covariance rule", "#0072B2", "s"),
