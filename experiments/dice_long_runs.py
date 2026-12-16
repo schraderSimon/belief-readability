@@ -5,10 +5,11 @@ With many dice the held-out R² of the belief probes depends on the number of re
 the 2000 of experiments/dice.py. Every K is scored on the same positions: all input positions 8-63. The earlier
 readouts left out the positions at which one die has a belief above 0.99, which are many for small K and few for large
 K; --leave-out-certain-positions brings that rule back. Everything else is as in experiments/dice.py: final-layer
-residual stream, the same four probes and the same count of directions.
+residual stream, the same probes and the same count of directions.
 
     over-training <model>   every saved model of the run: excess loss and share of the gain (from the run's own
-                            evaluations), the four belief R², the R² of the affine probe on its fitting sequences,
+                            evaluations), the belief R² of the affine probe and of one with a map per position, the
+                            affine probe's R² on its fitting sequences,
                             and the directions that hold 95% of the variance. With --checkpoints-only only steps 0
                             and 300,000
     unseen-dice <model>     the trained model, the untrained model (step 0) and the six face counts, read with the
@@ -114,8 +115,6 @@ SEQUENCES_PER_FORWARD_PASS = 500
 
 AFFINE = "belief R²"
 AFFINE_PER_POSITION = "belief R², per position"
-LOG_BELIEF = "belief R², log belief"
-LOG_BELIEF_PER_POSITION = "belief R², log belief, per position"
 AFFINE_ON_FITTING_SEQUENCES = "belief R², fitting sequences"
 FITTING_SEQUENCES_OF_TRAINING_DICE = "fitting sequences of training dice"
 FITTING_SEQUENCES_OF_UNSEEN_DICE = "fitting sequences of unseen dice"
@@ -125,7 +124,6 @@ NULL_MODEL = "null model"
 NOTABLE_CHANGE = 0.01  # of a belief R², marked in the comparison of the two choices of positions
 
 BELIEF = "belief"
-CENTRED_LOG_BELIEF = "log belief minus its mean over the dice"
 
 
 @dataclass(frozen=True)
@@ -337,31 +335,6 @@ def maps_per_position(sums: FittingSums, target: str) -> AffineMaps:
                        sums.sum_of_targets[target], sums.features_times_targets[target])
 
 
-@dataclass
-class Probe:
-    """A fitted probe: its maps, and whether they predict the log belief (a softmax then gives the belief)."""
-    maps: AffineMaps
-    through_log_belief: bool
-
-    def predicted_belief(self, features: torch.Tensor) -> torch.Tensor:
-        predictions = self.maps.predictions(features)
-        if self.through_log_belief:
-            return torch.softmax(predictions, dim=-1)
-        return predictions
-
-
-def fitted_probes(sums: FittingSums) -> dict[str, Probe]:
-    """The probes that the targets of the sums allow: the two affine probes, and with the log belief the other two."""
-    probes = {
-        AFFINE: Probe(shared_maps(sums, BELIEF), through_log_belief=False),
-        AFFINE_PER_POSITION: Probe(maps_per_position(sums, BELIEF), through_log_belief=False),
-    }
-    if CENTRED_LOG_BELIEF in sums.sum_of_targets:
-        probes[LOG_BELIEF] = Probe(shared_maps(sums, CENTRED_LOG_BELIEF), through_log_belief=True)
-        probes[LOG_BELIEF_PER_POSITION] = Probe(maps_per_position(sums, CENTRED_LOG_BELIEF), through_log_belief=True)
-    return probes
-
-
 class DirectionSums:
     """Sums over all samples (kept or not) from which probes.directions_used follows: Σ x at every position and
     Σ x xᵀ over all positions."""
@@ -402,7 +375,7 @@ def sums_of_fitting_sequences(features_of: FeaturesOf, rolls: np.ndarray, fittin
         features = features_of(batch)
         if sums is None:
             sums = FittingSums(features.shape[-1], number_of_dice, targets, device)
-        sums.add(features, batch.is_kept, {BELIEF: batch.belief, CENTRED_LOG_BELIEF: batch.centred_log_belief})
+        sums.add(features, batch.is_kept, {BELIEF: batch.belief})
         squared_beliefs = einsum(batch.belief, batch.belief,
                                  "sequence position die, sequence position die -> sequence position")
         sum_of_squared_beliefs += float((squared_beliefs * batch.is_kept).sum())
@@ -429,7 +402,7 @@ def r_squared(squared_errors: torch.Tensor, number_of_samples: torch.Tensor, sum
     return 1 - float(squared_errors[positions_scored].sum()) / total_sum_of_squares
 
 
-def held_out_r_squared_of_probes(probes: dict[str, Probe], features_of: FeaturesOf, rolls: np.ndarray,
+def held_out_r_squared_of_probes(probes: dict[str, AffineMaps], features_of: FeaturesOf, rolls: np.ndarray,
                                  test_sequences: np.ndarray, number_of_dice: int, device: str,
                                  direction_sums: DirectionSums | None = None,
                                  largest_belief_read: float | None = None) -> dict[str, float | None]:
@@ -450,21 +423,21 @@ def held_out_r_squared_of_probes(probes: dict[str, Probe], features_of: Features
         sum_of_squared_beliefs += einsum(batch.is_kept, batch.belief, batch.belief,
                                          "sequence position, sequence position die, sequence position die -> position")
         for name, probe in probes.items():
-            errors = batch.belief - probe.predicted_belief(features)
+            errors = batch.belief - probe.predictions(features)
             squared_errors[name] += einsum(
                 batch.is_kept, errors, errors,
                 "sequence position, sequence position die, sequence position die -> position")
     scores = {}
     for name, probe in probes.items():
         every_position = torch.ones(number_of_positions, dtype=torch.bool, device=device)
-        is_fitted = probe.maps.is_fitted
+        is_fitted = probe.is_fitted
         positions_scored = every_position if len(is_fitted) == 1 else is_fitted
         scores[name] = r_squared(squared_errors[name], number_of_samples, sum_of_beliefs, sum_of_squared_beliefs,
                                  positions_scored)
     return scores
 
 
-def r_squared_on_fitting_sequences(probe: Probe, sums: FittingSums, sum_of_squared_beliefs: float) -> float | None:
+def r_squared_on_fitting_sequences(probe: AffineMaps, sums: FittingSums, sum_of_squared_beliefs: float) -> float | None:
     """The R² of the shared affine probe on the samples it was fitted on, from their sums (the map is linear, so the
     squared errors follow from the sums: experiments/dice_readout_size.r_squared_from_sums)."""
     from experiments.dice_readout_size import ProbeSums, r_squared_from_sums
@@ -480,8 +453,8 @@ def r_squared_on_fitting_sequences(probe: Probe, sums: FittingSums, sum_of_squar
         features_times_features=over_positions(sums.features_times_features),
         features_times_beliefs=over_positions(sums.features_times_targets[BELIEF]),
     )
-    maps = probe.maps
-    affine_map = (maps.feature_mean[0].cpu().numpy(), maps.target_mean[0].cpu().numpy(), maps.weights[0].cpu().numpy())
+    affine_map = (probe.feature_mean[0].cpu().numpy(), probe.target_mean[0].cpu().numpy(),
+                  probe.weights[0].cpu().numpy())
     return r_squared_from_sums(affine_map, pooled)
 
 
@@ -516,7 +489,8 @@ def file_name(condition: Condition, settings: ReadoutSettings) -> str:
 
 def scores_on_training_dice(features_of: FeaturesOf, number_of_dice: int | None, rolls: np.ndarray, device: str,
                             largest_belief_read: float | None = None) -> dict[str, float | int | None]:
-    """The four belief R², the affine probe's R² on its fitting sequences, and the directions, of one model."""
+    """The belief R² of the two affine probes (one map for all positions, or one per position), the shared probe's R²
+    on its fitting sequences, and the directions, of one model."""
     fitting_sequences, test_sequences = split_sequences(len(rolls))
     every_sequence = np.arange(len(rolls))
     if number_of_dice is INFINITELY_MANY:
@@ -526,15 +500,14 @@ def scores_on_training_dice(features_of: FeaturesOf, number_of_dice: int | None,
             if direction_sums is None:
                 direction_sums = DirectionSums(features.shape[-1], device)
             direction_sums.add(features)
-        scores = {name: None for name in [AFFINE, AFFINE_PER_POSITION, LOG_BELIEF, LOG_BELIEF_PER_POSITION,
-                                          AFFINE_ON_FITTING_SEQUENCES]}
+        scores = {name: None for name in [AFFINE, AFFINE_PER_POSITION, AFFINE_ON_FITTING_SEQUENCES]}
         return {**scores, DIRECTIONS: direction_sums.directions_used()}
     first_batch = next(batches_of(rolls, every_sequence[:1], number_of_dice, device))
     direction_sums = DirectionSums(features_of(first_batch).shape[-1], device)
     sums, sum_of_squared_beliefs, _ = sums_of_fitting_sequences(
-        features_of, rolls, fitting_sequences, number_of_dice, [BELIEF, CENTRED_LOG_BELIEF], device, direction_sums,
+        features_of, rolls, fitting_sequences, number_of_dice, [BELIEF], device, direction_sums,
         largest_belief_read)
-    probes = fitted_probes(sums)
+    probes = {AFFINE: shared_maps(sums, BELIEF), AFFINE_PER_POSITION: maps_per_position(sums, BELIEF)}
     on_fitting_sequences = r_squared_on_fitting_sequences(probes[AFFINE], sums, sum_of_squared_beliefs)
     del sums
     scores = held_out_r_squared_of_probes(probes, features_of, rolls, test_sequences, number_of_dice, device,
@@ -602,7 +575,7 @@ def affine_probe_on_both_kinds_of_dice(features_of: FeaturesOf, number_of_dice: 
         sums, sum_of_squared_beliefs, _ = sums_of_fitting_sequences(
             features_of, rolls, fitting_sequences, number_of_dice, [BELIEF], device, direction_sums,
             largest_belief_read)
-        probe = Probe(shared_maps(sums, BELIEF), through_log_belief=False)
+        probe = shared_maps(sums, BELIEF)
         scores[fitting_names[kind_of_dice]] = r_squared_on_fitting_sequences(probe, sums, sum_of_squared_beliefs)
         del sums
         probes = {held_out_names[kind_of_dice]: probe}
@@ -820,7 +793,7 @@ def rows_of_training(step: int, settings: ReadoutSettings) -> list[list[str]]:
         excess_loss = "–" if row["excess loss"] is None else f"{row['excess loss']:.2e}"
         share_of_the_gain = formatted(row["share of the gain"])
         cells = [condition.name, k_of(condition), str(condition.width), excess_loss, share_of_the_gain]
-        for probe in [AFFINE, AFFINE_ON_FITTING_SEQUENCES, AFFINE_PER_POSITION, LOG_BELIEF, LOG_BELIEF_PER_POSITION]:
+        for probe in [AFFINE, AFFINE_ON_FITTING_SEQUENCES, AFFINE_PER_POSITION]:
             cells.append(formatted(row[probe]))
         cells.append(str(row[DIRECTIONS]))
         rows.append(cells)
@@ -971,8 +944,7 @@ def write_table(settings: ReadoutSettings) -> None:
     unseen_dice_columns = ["model", "K", "dropped, training dice", "dropped, unseen dice", "A", "B", "C",
                            "directions, unseen dice"]
     training_columns = ["model", "K", "width", "excess loss", "share of the gain", "belief R²",
-                        "belief R², fitting sequences", "per position", "log belief", "log belief, per position",
-                        "directions"]
+                        "belief R², fitting sequences", "per position", "directions"]
     lines = [
         "# The dice models trained for 300,000 steps",
         "",
@@ -982,8 +954,8 @@ def write_table(settings: ReadoutSettings) -> None:
         "",
         "Excess loss: nats per roll above the exact prediction, at the last step. Share of the gain: 1 - excess loss /"
         " the infinite-dice rule's excess loss. Belief R²: held-out R² of one affine map for all positions (the dice"
-        " figure's number); then the same map on its fitting sequences, a map per position, and the two maps onto the"
-        " log belief. Directions: principal components that hold 95% of the residual stream's variance.",
+        " figure's number); then the same map on its fitting sequences, and a map per position. Directions: principal"
+        " components that hold 95% of the residual stream's variance.",
         "",
         *markdown_table("Trained models (step 300,000)", training_columns,
                         rows_of_training(LONG_RUN_STEPS, settings)),

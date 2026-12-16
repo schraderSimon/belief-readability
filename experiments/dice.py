@@ -27,17 +27,16 @@ Readout: 2000 new sequences per process, input positions 8-63 (8 to 63 rolls see
 Read at step 0 ("untrained") and at the last step ("trained"). For K = ∞ there is no belief over finitely many dice, so
 only the directions are counted. Writes results/dice/<condition>.json.
 
-Readout over training: at every saved model, on the same sequences and positions, the belief R² of four probes (one map
-for all positions or one per position, onto the belief or onto the log belief) and the directions; and from the training
-evaluations the excess loss and
+Readout over training: at every saved model, on the same sequences and positions, the belief R² of two affine probes (one
+map for all positions, or one per position) and the directions; and from the training evaluations the excess loss and
     share of the gain    1 - (the model's excess loss) / (the infinite-dice rule's excess loss)
 The infinite-dice rule predicts as if there were infinitely many dice, (3 + c_j) / (18 + n). A model that has learned
 only the distribution of the dice, not the K dice themselves, has share 0; the exact prediction has share 1. Writes
 results/dice_over_training/<condition>-seed-<seed>.json.
 
 Null model: the same readout of the null model for K = 4, 10, 100, 1000, width 128. Writes results/null_model/dice.json:
-{K: [seed] {"belief R²", "directions"}}. With numbers of dice as arguments it reads those instead, with all four probes,
-and writes results/null_model/dice-<K>.json.
+{K: [seed] {"belief R²", "directions"}}. With numbers of dice as arguments it reads those instead, with both probes, and
+writes results/null_model/dice-<K>.json.
 """
 
 import argparse
@@ -251,26 +250,21 @@ class ReadoutData:
             self.belief = np.exp(self.log_belief)
             self.kept = self.belief.max(axis=-1) <= LARGEST_BELIEF_READ
 
-    def belief_r_squared(self, features: np.ndarray, map_per_position: bool = False,
-                         through_log_belief: bool = False) -> float | None:
+    def belief_r_squared(self, features: np.ndarray, map_per_position: bool = False) -> float | None:
         """features [sequence, readout position, feature]. The default is the probe of the dice figure."""
         if self.belief is None:
             return None
-        log_belief = self.log_belief if through_log_belief else None
         return least_squares_probe_r_squared(features, self.belief, self.fitting_sequences, self.test_sequences,
-                                             map_per_position, self.kept, log_belief)
+                                             map_per_position, self.kept)
 
     def scores_of(self, residual_stream: np.ndarray) -> dict[str, float | int | None]:
         return {"belief R²": self.belief_r_squared(residual_stream), "directions": directions_used(residual_stream)}
 
     def scores_of_every_probe(self, residual_stream: np.ndarray) -> dict[str, float | int | None]:
-        """scores_of and the belief R² of the other three probes."""
+        """scores_of and the belief R² of the affine probe with a map per position."""
         return {
             **self.scores_of(residual_stream),
             "belief R², per position": self.belief_r_squared(residual_stream, map_per_position=True),
-            "belief R², log belief": self.belief_r_squared(residual_stream, through_log_belief=True),
-            "belief R², log belief, per position": self.belief_r_squared(residual_stream, map_per_position=True,
-                                                                         through_log_belief=True),
         }
 
 

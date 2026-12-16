@@ -75,7 +75,7 @@ def test_sums_and_map_of_the_docstring_examples():
 
 @pytest.mark.parametrize("largest_belief_read", [LARGEST_BELIEF_READ, None])
 def test_batches_give_the_scores_of_the_readout_that_holds_all_sequences(monkeypatch, largest_belief_read):
-    """An untrained network on the 2000 sequences of experiments/dice.py, K = 4: the four probes and the directions,
+    """An untrained network on the 2000 sequences of experiments/dice.py, K = 4: the two probes and the directions,
     with the 0.99 rule and at all positions."""
     monkeypatch.setattr(dice_long_runs, "SEQUENCES_PER_BATCH", 300)
     network = random_network(Condition(4).model_config, seed=0, device="cpu")
