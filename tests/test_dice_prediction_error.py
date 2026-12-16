@@ -24,6 +24,7 @@ from experiments.dice_prediction_error import (
     LINEARLY_READ_OUT_BELIEF,
     MODEL,
     PROBE_R_SQUARED,
+    UNIFORM_GUESSING,
     WIDTHS_PART,
     PredictionError,
     prediction_errors,
@@ -58,6 +59,8 @@ def test_errors_against_all_sequences_at_once(monkeypatch):
     rule = exact_next_roll(rolls, INFINITELY_MANY)[test_sequences][:, READOUT_POSITIONS]
     rule = rearrange(rule, "sequence position face -> (sequence position) face")
     np.testing.assert_allclose(results[INFINITE_DICE_RULE][ERROR], mean_kl(exact, rule))
+    entropy = -(exact * np.log(exact)).sum(axis=1).mean()
+    np.testing.assert_allclose(results[UNIFORM_GUESSING][ERROR], np.log(6) - entropy)
 
     inputs = model_inputs(rolls)
     for width, model in models.items():

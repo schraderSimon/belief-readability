@@ -1,6 +1,6 @@
 """How much worse than Bayes the next roll of a die is predicted from each way of representing the belief.
 
-Four predictions of the next roll are compared with the exact one, which is Bayes over the K dice of the pool. The
+Five predictions of the next roll are compared with the exact one, which is Bayes over the K dice of the pool. The
 error of a prediction is the mean KL(exact ‖ prediction), in nats per roll:
 
     model                        the trained model's own prediction: its softmax over the six faces, renormalised
@@ -12,6 +12,7 @@ error of a prediction is the mean KL(exact ‖ prediction), in nats per roll:
                                  dice the projection is the exact belief and the error 0. "Best" is in the squared
                                  error of the belief, not in this KL: another linear belief can predict better.
     infinite-dice rule           (3 + c_j) / (18 + n) from the face counts c: a learner that does not know the K dice
+    uniform guessing             1/6 for every face: a learner that does not even count the rolls
 
 A linear belief can have negative entries, and so can its prediction. Predictions from linear beliefs are therefore
 clipped at 1e-12 and renormalised; the share of predictions with a clipped face is saved next to the error.
@@ -21,6 +22,7 @@ gives 0.0022. The best linear belief's predictions are never clipped.
 
     uv run python -m experiments.dice_prediction_error read             every K of the dice figure, all three widths
     uv run python -m experiments.dice_prediction_error read 1000 5000   only these K
+    uv run python -m experiments.dice_prediction_error read-references  only the last two, into the files of `read`
     uv run python -m experiments.dice_prediction_error table
 
 Sequences rolled with the K training dice, the 64000 of experiments/dice_long_runs.py, input positions 8-63 and the same
@@ -37,7 +39,7 @@ import torch
 from einops import einsum, rearrange
 
 from belief_readability.probes import activations, split_sequences
-from belief_readability.processes.dice import INFINITELY_MANY, dice_pool, exact_next_roll, rolls_of_inputs
+from belief_readability.processes.dice import FACES, INFINITELY_MANY, dice_pool, exact_next_roll, rolls_of_inputs
 from belief_readability.settings import RESULTS_DIRECTORY
 from belief_readability.training import choose_device, load_model, mean_divergence
 from belief_readability.transformer import Transformer
@@ -69,6 +71,7 @@ MODEL = "model"
 LINEARLY_READ_OUT_BELIEF = "linearly read-out belief"
 BEST_LINEAR_BELIEF = "best linear belief"
 INFINITE_DICE_RULE = "infinite-dice rule"
+UNIFORM_GUESSING = "uniform guessing"
 WIDTHS_PART = "widths"
 ERROR = "KL"
 CLIPPED_SHARE = "share of predictions clipped"
@@ -149,11 +152,31 @@ def fitted_probes(models: dict[int, Transformer], rolls: np.ndarray, fitting_seq
     return {width: affine_map_from_sums(sums) for width, sums in sums_of_widths.items()}
 
 
+def reference_errors(rolls: np.ndarray, number_of_dice: int, device: str) -> dict[str, dict[str, float]]:
+    """{"infinite-dice rule": {"KL": ...}, "uniform guessing": {"KL": ...}} on the test sequences. Neither needs a
+    model. E.g. Bayes sure of the die (0.5, 0.1, 0.1, 0.1, 0.1, 0.1): uniform guessing has the error
+    0.5 log(0.5 * 6) + 5 * 0.1 log(0.1 * 6) = 0.294."""
+    dice = dice_pool()[:number_of_dice]
+    _, test_sequences = split_sequences(len(rolls))
+    error_of_infinite_dice_rule = PredictionError()
+    error_of_uniform_guessing = PredictionError()
+    for batch in batches_of(rolls, test_sequences, number_of_dice, device):
+        exact = next_roll_of_belief(batch.belief.cpu().numpy(), dice)
+        rolls_of_batch = rolls_of_inputs(batch.inputs)
+        infinite_dice_rule = exact_next_roll(rolls_of_batch, INFINITELY_MANY)[:, READOUT_POSITIONS]
+        error_of_infinite_dice_rule.add(exact, infinite_dice_rule)
+        uniform_guessing = np.full(exact.shape, 1 / FACES)
+        error_of_uniform_guessing.add(exact, uniform_guessing)
+    return {INFINITE_DICE_RULE: error_of_infinite_dice_rule.summary(),
+            UNIFORM_GUESSING: error_of_uniform_guessing.summary()}
+
+
 @torch.no_grad()
 def prediction_errors(models: dict[int, Transformer], rolls: np.ndarray, number_of_dice: int,
                       model_device: str) -> dict:
     """models {width: trained model}, rolls [sequence, roll] ->
-    {"infinite-dice rule": {"KL": ...}, "widths": {width: {"model": {"KL": ...}, "linearly read-out belief": ...}}}.
+    {"infinite-dice rule": {"KL": ...}, "uniform guessing": {"KL": ...},
+    "widths": {width: {"model": {"KL": ...}, "linearly read-out belief": ...}}}.
     The probes' belief R² on the test sequences is there to check them against the dice tables (A, training dice)."""
     device = sums_device_of(model_device)
     dice = dice_pool()[:number_of_dice]
@@ -163,7 +186,6 @@ def prediction_errors(models: dict[int, Transformer], rolls: np.ndarray, number_
     if has_best_linear_belief(number_of_dice, min(models)):
         principal = principal_components(rolls, fitting_sequences, number_of_dice, device)
 
-    error_of_infinite_dice_rule = PredictionError()
     errors_of_widths = {}
     test_sums_of_widths = {}
     for width in models:
@@ -176,8 +198,6 @@ def prediction_errors(models: dict[int, Transformer], rolls: np.ndarray, number_
         belief = batch.belief.cpu().numpy()
         exact = next_roll_of_belief(belief, dice)
         rolls_of_batch = rolls_of_inputs(batch.inputs)
-        infinite_dice_rule = exact_next_roll(rolls_of_batch, INFINITELY_MANY)[:, READOUT_POSITIONS]
-        error_of_infinite_dice_rule.add(exact, infinite_dice_rule)
         for width, model in models.items():
             errors = errors_of_widths[width]
             log_prediction = model_log_predictions(model, rolls_of_batch, model_device)[:, READOUT_POSITIONS]
@@ -190,7 +210,7 @@ def prediction_errors(models: dict[int, Transformer], rolls: np.ndarray, number_
                 best_linear_belief = projected_belief(principal, width, batch.belief).cpu().numpy()
                 errors[BEST_LINEAR_BELIEF].add(exact, next_roll_of_belief(best_linear_belief, dice))
 
-    results = {INFINITE_DICE_RULE: error_of_infinite_dice_rule.summary(), WIDTHS_PART: {}}
+    results = {**reference_errors(rolls, number_of_dice, device), WIDTHS_PART: {}}
     for width, errors in errors_of_widths.items():
         results_of_width = {prediction: error.summary() for prediction, error in errors.items()}
         results_of_width[PROBE_R_SQUARED] = r_squared_from_sums(probes[width], test_sums_of_widths[width])
@@ -217,6 +237,16 @@ def read_prediction_errors(number_of_dice: int) -> None:
     print(f"K = {number_of_dice}: {results}", flush=True)
 
 
+def read_reference_errors(number_of_dice: int) -> None:
+    """Writes the two errors that need no model into the file that `read` has written, and keeps the rest of it."""
+    rolls = readout_rolls(number_of_dice, ReadoutSettings().number_of_sequences)
+    references = reference_errors(rolls, number_of_dice, sums_device_of(choose_device()))
+    saved_results = json.loads(path_of(number_of_dice).read_text())
+    results = {**references, WIDTHS_PART: saved_results[WIDTHS_PART]}
+    path_of(number_of_dice).write_text(json.dumps(results, indent=1, ensure_ascii=False))
+    print(f"K = {number_of_dice}: {references}", flush=True)
+
+
 def formatted_error(error: dict[str, float] | None) -> str:
     """Three significant digits, because the errors span several powers of ten. E.g. 0.000123 -> "1.23e-04"."""
     return "–" if error is None else f"{error[ERROR]:.2e}"
@@ -228,7 +258,7 @@ def formatted_share(error: dict[str, float] | None) -> str:
 
 def write_table() -> None:
     columns = ["K", MODEL, LINEARLY_READ_OUT_BELIEF, BEST_LINEAR_BELIEF, INFINITE_DICE_RULE,
-               "clipped: read-out belief", "clipped: best linear belief"]
+               UNIFORM_GUESSING, "clipped: read-out belief", "clipped: best linear belief"]
     lines = [
         "# The prediction error of each way of representing the belief",
         "",
@@ -248,7 +278,7 @@ def write_table() -> None:
             best_linear_belief = errors.get(BEST_LINEAR_BELIEF)
             rows.append([str(number_of_dice), formatted_error(errors[MODEL]),
                          formatted_error(errors[LINEARLY_READ_OUT_BELIEF]), formatted_error(best_linear_belief),
-                         formatted_error(results[INFINITE_DICE_RULE]),
+                         formatted_error(results[INFINITE_DICE_RULE]), formatted_error(results[UNIFORM_GUESSING]),
                          formatted_share(errors[LINEARLY_READ_OUT_BELIEF]), formatted_share(best_linear_belief)])
         lines.extend(markdown_table(f"Width {width}", columns, rows))
     (DIRECTORY / "table.md").write_text("\n".join(lines))
@@ -260,10 +290,15 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     read_parser = commands.add_parser("read")
     read_parser.add_argument("dice_counts", nargs="*", type=int, default=DICE_COUNTS)
+    references_parser = commands.add_parser("read-references")
+    references_parser.add_argument("dice_counts", nargs="*", type=int, default=DICE_COUNTS)
     commands.add_parser("table")
     arguments = parser.parse_args()
     if arguments.command == "table":
         write_table()
+    elif arguments.command == "read-references":
+        for number_of_dice in arguments.dice_counts:
+            read_reference_errors(number_of_dice)
     else:
         for number_of_dice in arguments.dice_counts:
             read_prediction_errors(number_of_dice)

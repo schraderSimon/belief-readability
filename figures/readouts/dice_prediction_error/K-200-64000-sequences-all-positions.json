@@ -3,6 +3,10 @@
   "KL": 0.0048160293047411285,
   "share of predictions clipped": 0.0
  },
+ "uniform guessing": {
+  "KL": 0.08596377971681207,
+  "share of predictions clipped": 0.0
+ },
  "widths": {
   "128": {
    "model": {
