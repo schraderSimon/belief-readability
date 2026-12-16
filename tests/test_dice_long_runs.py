@@ -126,7 +126,7 @@ def test_the_36_long_runs():
 
 
 def test_fraction_dropped():
-    """With few dice one of them is often almost certain after 8 rolls or more; with all positions nothing is dropped."""
+    """With few dice one of them is often nearly certain after 8 rolls or more; with all positions nothing is dropped."""
     rolls = readout_rolls(2, 300)
     assert fraction_dropped(rolls, 2, "cpu", LARGEST_BELIEF_READ) > 0.3
     assert fraction_dropped(rolls, 2, "cpu", None) == 0

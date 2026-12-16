@@ -1,0 +1,35 @@
+{
+ "number of dice": 100,
+ "readout sequences": 64000,
+ "fraction dropped": {
+  "training dice": 0.00639425223214285,
+  "unseen dice": 0.001625837053571444
+ },
+ "belief R²": {
+  "trained": {
+   "fitting sequences of training dice": 0.9426503863094543,
+   "fit and test on training dice": 0.9425022624181739,
+   "fitting sequences of unseen dice": 0.9270294318641726,
+   "fit and test on unseen dice": 0.9265701706918482,
+   "fit on training dice, test on unseen dice": 0.9198348056871823
+  },
+  "untrained": {
+   "fitting sequences of training dice": 0.3862175041278374,
+   "fit and test on training dice": 0.38729216972327263,
+   "fitting sequences of unseen dice": 0.3903240777758402,
+   "fit and test on unseen dice": 0.38911614705652997,
+   "fit on training dice, test on unseen dice": 0.369394047291834
+  },
+  "counts only": {
+   "fitting sequences of training dice": 0.13346971637060379,
+   "fit and test on training dice": 0.133387313227728,
+   "fitting sequences of unseen dice": 0.1442895782049598,
+   "fit and test on unseen dice": 0.14421233201881067,
+   "fit on training dice, test on unseen dice": 0.13067842911256577
+  }
+ },
+ "directions on unseen dice": {
+  "trained": 44,
+  "untrained": 141
+ }
+}

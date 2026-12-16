@@ -1019,7 +1019,7 @@ def main() -> None:
                         help=f"readout sequences (default {READOUT_SEQUENCES_BY_DEFAULT}; {READOUT_SEQUENCES}: those "
                              "of the readouts with 2000 sequences)")
     parser.add_argument("--leave-out-certain-positions", action="store_true",
-                        help=f"the earlier rule: no belief probe at positions with a belief above {LARGEST_BELIEF_READ}")
+                        help=f"the earlier rule: no belief probe at places with a belief above {LARGEST_BELIEF_READ}")
     commands = parser.add_subparsers(dest="command", required=True)
     for command in ["over-training", "unseen-dice"]:
         command_parser = commands.add_parser(command)

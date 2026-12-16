@@ -1,0 +1,8 @@
+{
+ "number of dice": null,
+ "readout sequences": 64000,
+ "directions on unseen dice": {
+  "trained": 9,
+  "untrained": 86
+ }
+}
