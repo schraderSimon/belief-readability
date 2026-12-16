@@ -14,6 +14,7 @@ to read the exact beliefs about these hidden states from the residual stream aft
 | `experiments/dice_long_runs.py` | The readouts behind the dice figure and tables: the models trained for 300,000 steps, read with many sequences (64000 by default), also on unseen dice; the null model. |
 | `experiments/unseen_dice.py` | The dice models read on sequences rolled with dice outside the pool; the target stays the belief over the K dice (2000 sequences). |
 | `experiments/dice_readout_size.py` | The dice probe with 16000 readout sequences instead of 2000: with many dice the held-out R² depends on their number. |
+| `experiments/dice_linear_ceiling.py` | The best belief R² any affine probe on a residual stream of a given width could have on the dice. |
 | `experiments/mess3.py` | The interleaving experiment with Mess3 processes. |
 | `experiments/agents.py` | A ring of four agents that read each other's outputs. |
 | `experiments/learned_attention` | Random networks in which only the attention weights are learned (exploratory). |
@@ -93,6 +94,7 @@ The figures are drawn from the saved readouts in `figures/readouts`, so they nee
     uv run python figures/dice_figure.py
     uv run python figures/unseen_dice_loss_figure.py  # next-roll loss on dice outside the pool
     uv run python figures/dice_readout_size_figure.py # panel (a) of the dice figure with 64000 and with 16000 sequences
+    uv run python figures/dice_linear_ceiling_figure.py # the trained models next to the best linear readout of their width
     uv run python figures/figure1.py                  # a schematic
 
 ## Model
