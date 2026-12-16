@@ -2,18 +2,28 @@
 sequences at once."""
 
 import numpy as np
+import pytest
 import torch
 
 from belief_readability.null_model.null_model import random_network
 from belief_readability.probes import activations, directions_used
 from experiments import dice_long_runs
-from experiments.dice import READOUT_POSITIONS, READOUT_SEQUENCES, Condition, ReadoutData, null_model_of
+from experiments.dice import (
+    LARGEST_BELIEF_READ,
+    READOUT_POSITIONS,
+    READOUT_SEQUENCES,
+    Condition,
+    ReadoutData,
+    null_model_of,
+)
 from experiments.dice_long_runs import (
     AFFINE,
     AFFINE_ON_FITTING_SEQUENCES,
-    READOUT_SEQUENCES_BY_DEFAULT,
+    EARLIER_READOUT,
+    WITH_THE_RULE,
     DirectionSums,
     FittingSums,
+    ReadoutSettings,
     affine_maps,
     affine_probe_on_both_kinds_of_dice,
     counts_as_features,
@@ -21,6 +31,7 @@ from experiments.dice_long_runs import (
     features_of_model,
     features_of_null_model,
     file_name,
+    fraction_dropped,
     long_run,
     long_runs,
     markdown_table,
@@ -60,14 +71,18 @@ def test_sums_and_map_of_the_docstring_examples():
     np.testing.assert_allclose(maps.weights, [[[2]]], rtol=1e-6)
 
 
-def test_batches_give_the_scores_of_the_readout_that_holds_all_sequences(monkeypatch):
-    """An untrained network on the 2000 sequences of the dice figure, K = 4: the four probes and the directions."""
+@pytest.mark.parametrize("largest_belief_read", [LARGEST_BELIEF_READ, None])
+def test_batches_give_the_scores_of_the_readout_that_holds_all_sequences(monkeypatch, largest_belief_read):
+    """An untrained network on the 2000 sequences of experiments/dice.py, K = 4: the four probes and the directions,
+    with the 0.99 rule and at all positions."""
     monkeypatch.setattr(dice_long_runs, "SEQUENCES_PER_BATCH", 300)
     network = random_network(Condition(4).model_config, seed=0, device="cpu")
     data = ReadoutData(4)
+    if largest_belief_read is None:
+        data.kept = None  # experiments/dice.py then fits and scores every sample
     expected = data.scores_of_every_probe(activations(network, data.inputs, READOUT_POSITIONS, "cpu"))
     scores = scores_on_training_dice(features_of_model(network, "cpu", "cpu"), 4,
-                                     readout_rolls(4, READOUT_SEQUENCES), "cpu")
+                                     readout_rolls(4, READOUT_SEQUENCES), "cpu", largest_belief_read)
     for name, value in expected.items():
         np.testing.assert_allclose(scores[name], value, rtol=1e-7, err_msg=name)
     assert scores[AFFINE_ON_FITTING_SEQUENCES] > scores[AFFINE] - 0.05
@@ -87,7 +102,8 @@ def test_counts_on_both_kinds_of_dice_as_in_the_unseen_dice_readout():
 
     expected = belief_readouts(10, counts_of)["belief R²"]["counts only"]
     scores = affine_probe_on_both_kinds_of_dice(counts_as_features, 10, readout_rolls(10, READOUT_SEQUENCES),
-                                                unseen_dice_rolls(READOUT_SEQUENCES), "cpu")
+                                                unseen_dice_rolls(READOUT_SEQUENCES), "cpu",
+                                                largest_belief_read=LARGEST_BELIEF_READ)
     for probe in [FIT_AND_TEST_ON_TRAINING_DICE, FIT_AND_TEST_ON_UNSEEN_DICE, FIT_ON_TRAINING_TEST_ON_UNSEEN_DICE]:
         np.testing.assert_allclose(scores[probe], expected[probe], rtol=1e-8, err_msg=probe)
 
@@ -107,12 +123,19 @@ def test_the_36_long_runs():
     assert {condition.seed for condition in long_runs()} == {1}
 
 
-def test_file_names_end_with_the_number_of_sequences():
-    assert READOUT_SEQUENCES_BY_DEFAULT == 64000
-    assert file_name(long_run("K-100-width-512"), 64000) == "K-100-width-512-steps-300000-seed-1-64000-sequences.json"
-    assert file_name(long_run("K-100"), 2000) == "K-100-steps-300000-seed-1-2000-sequences.json"
-    assert path_of_null_model(10, 16000).name == "K-10-16000-sequences.json"
-    assert path_of_null_model(10, 2000).name == "K-10-2000-sequences.json"
+def test_fraction_dropped():
+    """With few dice one of them is often almost certain after 8 rolls or more; with all positions nothing is dropped."""
+    rolls = readout_rolls(2, 300)
+    assert fraction_dropped(rolls, 2, "cpu", LARGEST_BELIEF_READ) > 0.3
+    assert fraction_dropped(rolls, 2, "cpu", None) == 0
+
+
+def test_file_names_say_the_number_of_sequences_and_the_positions():
+    condition = long_run("K-100-width-512")
+    name = "K-100-width-512-steps-300000-seed-1"
+    assert file_name(condition, ReadoutSettings()) == f"{name}-64000-sequences-all-positions.json"
+    assert file_name(condition, EARLIER_READOUT) == f"{name}-16000-sequences.json"
+    assert path_of_null_model(10, WITH_THE_RULE).name == "K-10-64000-sequences.json"
 
 
 def test_markdown_table_of_the_docstring_example():
@@ -134,7 +157,8 @@ def test_null_model_features_give_the_scores_of_the_readout_that_holds_all_seque
     direction_sums_of_unseen_dice = DirectionSums(128, "cpu")
     features_of = features_of_null_model(null_model, network, seed, "cpu", "cpu")
     scores = affine_probe_on_both_kinds_of_dice(features_of, number_of_dice, training_dice_rolls, unseen_rolls, "cpu",
-                                                direction_sums_of_training_dice, direction_sums_of_unseen_dice)
+                                                direction_sums_of_training_dice, direction_sums_of_unseen_dice,
+                                                LARGEST_BELIEF_READ)
     expected = {}
     rolls_of_probe = {FIT_AND_TEST_ON_TRAINING_DICE: training_dice_rolls, FIT_AND_TEST_ON_UNSEEN_DICE: unseen_rolls}
     for probe, rolls in rolls_of_probe.items():

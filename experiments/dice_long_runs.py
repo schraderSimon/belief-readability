@@ -2,12 +2,15 @@
 
 With many dice the held-out R² of the belief probes depends on the number of readout sequences
 (experiments/dice_readout_size.py), so these runs are read with 64000 sequences (51200 to fit, 12800 to test) instead of
-the 2000 of experiments/dice.py. Everything else is as there: final-layer residual stream, input positions 8-63,
-samples at which one die has a belief above 0.99 left out, the same four probes and the same count of directions.
+the 2000 of experiments/dice.py. Every K is scored on the same positions: all input positions 8-63. The earlier
+readouts left out the positions at which one die has a belief above 0.99, which are many for small K and few for large
+K; --leave-out-certain-positions brings that rule back. Everything else is as in experiments/dice.py: final-layer
+residual stream, the same four probes and the same count of directions.
 
     over-training <model>   every saved model of the run: excess loss and share of the gain (from the run's own
                             evaluations), the four belief R², the R² of the affine probe on its fitting sequences,
-                            and the directions that hold 95% of the variance
+                            and the directions that hold 95% of the variance. With --checkpoints-only only steps 0
+                            and 300,000
     unseen-dice <model>     the trained model, the untrained model (step 0) and the six face counts, read with the
                             affine probe on training-dice sequences and on sequences rolled with dice outside the pool
                             (A, B, C of experiments/unseen_dice.py), the directions of the two models on the
@@ -16,7 +19,8 @@ samples at which one die has a belief above 0.99 left out, the same four probes 
                             directions on both kinds of sequences; default K = 4, 10, 100, 1000, 5000
     exact-log-belief        the directions of the exact log belief minus its mean over the dice, for every K, on
                             both kinds of sequences
-    table                   results/dice_long_runs/table.md from all the files that are there
+    table                   the numbers of all the files that are there
+    compare                 the belief R² with the 0.99 rule and with all positions, side by side
 
     uv run python -m experiments.dice_long_runs over-training K-100-width-512
     uv run python -m experiments.dice_long_runs unseen-dice K-100-width-512
@@ -28,14 +32,14 @@ The dice figure shows the unseen-dice numbers only: B, and the directions on the
 same sequences for every K. The belief is always the one over the K training dice.
 
 The models: K = 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000 and K = ∞ ("continuous"), each at widths 128, 256
-and 512. Every file name ends with the number of readout sequences: writes
-results/dice_long_runs/over_training/<model>-seed-1-64000-sequences.json, unseen_dice/<the same>, losses/<the same>,
-null_model/K-<K>-64000-sequences.json, exact_log_belief-64000-sequences.json and table-64000-sequences.md.
+and 512. Every file name ends with the number of readout sequences and the positions: writes
+results/dice_long_runs/over_training/<model>-seed-1-64000-sequences-all-positions.json, unseen_dice/<the same>,
+losses/<the same>, null_model/K-<K>-<the same ending>.json, exact_log_belief-<...>.json, table-<...>.md and
+comparison-of-positions.md. With the 0.99 rule the names end with "-64000-sequences".
 
---sequences <number> before the command reads with another number of sequences (the readouts saved in
-figures/readouts were made with 16000). With --sequences 2000 the sequences are those of experiments/dice.py and
-experiments/unseen_dice.py and the results reproduce theirs; where these files are there, the table also shows how
-the belief R² depends on the number of sequences.
+--sequences <number> before the command reads with another number of sequences. With --sequences 2000 and
+--leave-out-certain-positions the sequences and the rule are those of experiments/dice.py and
+experiments/unseen_dice.py, and the results reproduce theirs.
 
 The beliefs of 64000 sequences over 5000 dice take 140 GB, so nothing is held for all sequences at once. A probe is
 fitted from sums over batches of the fitting sequences (FittingSums) and scored by a second pass over the test
@@ -116,9 +120,30 @@ FITTING_SEQUENCES_OF_TRAINING_DICE = "fitting sequences of training dice"
 FITTING_SEQUENCES_OF_UNSEEN_DICE = "fitting sequences of unseen dice"
 DIRECTIONS = "directions"
 DIRECTIONS_ON_UNSEEN_DICE = "directions on unseen dice"
+NULL_MODEL = "null model"
+NOTABLE_CHANGE = 0.01  # of a belief R², marked in the comparison of the two choices of positions
 
 BELIEF = "belief"
 CENTRED_LOG_BELIEF = "log belief minus its mean over the dice"
+
+
+@dataclass(frozen=True)
+class ReadoutSettings:
+    """How many readout sequences, and which positions the belief probes use. largest_belief_read: None for all readout
+    positions, the same for every K; 0.99 for the earlier rule, which left out the positions at which one die has a
+    larger belief than that. The rule concerns the belief R² only: the directions always use all positions."""
+    number_of_sequences: int = READOUT_SEQUENCES_BY_DEFAULT
+    largest_belief_read: float | None = None
+
+    @property
+    def file_name_part(self) -> str:
+        """E.g. "-64000-sequences-all-positions"; with the 0.99 rule "-64000-sequences", as the earlier files."""
+        positions_part = "-all-positions" if self.largest_belief_read is None else ""
+        return f"-{self.number_of_sequences}-sequences{positions_part}"
+
+
+EARLIER_READOUT = ReadoutSettings(16_000, LARGEST_BELIEF_READ)
+WITH_THE_RULE = ReadoutSettings(READOUT_SEQUENCES_BY_DEFAULT, LARGEST_BELIEF_READ)
 
 
 @dataclass
@@ -129,16 +154,17 @@ class Batch:
     counts: torch.Tensor  # [sequence, readout position, face]
     belief: torch.Tensor | None  # [sequence, readout position, die]
     centred_log_belief: torch.Tensor | None  # [sequence, readout position, die]
-    is_kept: torch.Tensor | None  # [sequence, readout position]: 1.0 where no die has a belief above 0.99, else 0.0
+    is_kept: torch.Tensor | None  # [sequence, readout position]: 1.0 where the belief probes use the position, else 0.0
 
 
 # The features [sequence, readout position, feature] of a batch, in float64 on the device of the sums.
 FeaturesOf = Callable[[Batch], torch.Tensor]
 
 
-def batches_of(rolls: np.ndarray, sequences: np.ndarray, number_of_dice: int | None, device: str) -> Iterator[Batch]:
+def batches_of(rolls: np.ndarray, sequences: np.ndarray, number_of_dice: int | None, device: str,
+               largest_belief_read: float | None = None) -> Iterator[Batch]:
     """The given sequences of rolls [sequence, roll], SEQUENCES_PER_BATCH at a time. The belief over the K dice is
-    that of processes.dice.log_beliefs, computed on the device."""
+    that of processes.dice.log_beliefs, computed on the device. largest_belief_read: see ReadoutSettings."""
     log_dice = None
     if number_of_dice is not INFINITELY_MANY:
         log_dice = torch.as_tensor(np.log(dice_pool()[:number_of_dice]), device=device)  # [die, face]
@@ -153,7 +179,10 @@ def batches_of(rolls: np.ndarray, sequences: np.ndarray, number_of_dice: int | N
             batch.belief = torch.exp(log_belief)
             batch.centred_log_belief = log_belief - log_belief.mean(dim=-1, keepdim=True)
             largest_belief = reduce(batch.belief, "sequence position die -> sequence position", "max")
-            batch.is_kept = (largest_belief <= LARGEST_BELIEF_READ).to(torch.float64)
+            if largest_belief_read is None:
+                batch.is_kept = torch.ones_like(largest_belief)
+            else:
+                batch.is_kept = (largest_belief <= largest_belief_read).to(torch.float64)
         yield batch
 
 
@@ -341,11 +370,12 @@ class DirectionSums:
 
 def sums_of_fitting_sequences(features_of: FeaturesOf, rolls: np.ndarray, fitting_sequences: np.ndarray,
                               number_of_dice: int, targets: list[str], device: str,
-                              direction_sums: DirectionSums | None = None) -> tuple[FittingSums, float, float]:
+                              direction_sums: DirectionSums | None = None,
+                              largest_belief_read: float | None = None) -> tuple[FittingSums, float, float]:
     """(the sums, the sum of the squared beliefs of the kept samples, the number of kept samples)."""
     sums = None
     sum_of_squared_beliefs = 0.0
-    for batch in batches_of(rolls, fitting_sequences, number_of_dice, device):
+    for batch in batches_of(rolls, fitting_sequences, number_of_dice, device, largest_belief_read):
         features = features_of(batch)
         if sums is None:
             sums = FittingSums(features.shape[-1], number_of_dice, targets, device)
@@ -378,7 +408,8 @@ def r_squared(squared_errors: torch.Tensor, number_of_samples: torch.Tensor, sum
 
 def held_out_r_squared_of_probes(probes: dict[str, Probe], features_of: FeaturesOf, rolls: np.ndarray,
                                  test_sequences: np.ndarray, number_of_dice: int, device: str,
-                                 direction_sums: DirectionSums | None = None) -> dict[str, float | None]:
+                                 direction_sums: DirectionSums | None = None,
+                                 largest_belief_read: float | None = None) -> dict[str, float | None]:
     """{probe: R² on the kept samples of the test sequences}, over all positions together. A probe with a map per
     position leaves out the positions whose map could not be fitted, as probes.least_squares_predictions does."""
     number_of_positions = len(READOUT_POSITIONS)
@@ -386,7 +417,7 @@ def held_out_r_squared_of_probes(probes: dict[str, Probe], features_of: Features
     sum_of_beliefs = torch.zeros((number_of_positions, number_of_dice), dtype=torch.float64, device=device)
     sum_of_squared_beliefs = torch.zeros(number_of_positions, dtype=torch.float64, device=device)
     squared_errors = {name: torch.zeros(number_of_positions, dtype=torch.float64, device=device) for name in probes}
-    for batch in batches_of(rolls, test_sequences, number_of_dice, device):
+    for batch in batches_of(rolls, test_sequences, number_of_dice, device, largest_belief_read):
         features = features_of(batch)
         if direction_sums is not None:
             direction_sums.add(features)
@@ -456,12 +487,12 @@ def unseen_dice_rolls(number_of_sequences: int) -> np.ndarray:
     return sample_rolls(INFINITELY_MANY, number_of_sequences, UNSEEN_DICE_READOUT_SEED)
 
 
-def file_name(condition: Condition, number_of_sequences: int) -> str:
-    return f"{condition.name}-seed-{condition.seed}{size_part_of(number_of_sequences)}.json"
+def file_name(condition: Condition, settings: ReadoutSettings) -> str:
+    return f"{condition.name}-seed-{condition.seed}{settings.file_name_part}.json"
 
 
-def scores_on_training_dice(features_of: FeaturesOf, number_of_dice: int | None, rolls: np.ndarray,
-                            device: str) -> dict[str, float | int | None]:
+def scores_on_training_dice(features_of: FeaturesOf, number_of_dice: int | None, rolls: np.ndarray, device: str,
+                            largest_belief_read: float | None = None) -> dict[str, float | int | None]:
     """The four belief R², the affine probe's R² on its fitting sequences, and the directions, of one model."""
     fitting_sequences, test_sequences = split_sequences(len(rolls))
     every_sequence = np.arange(len(rolls))
@@ -478,25 +509,27 @@ def scores_on_training_dice(features_of: FeaturesOf, number_of_dice: int | None,
     first_batch = next(batches_of(rolls, every_sequence[:1], number_of_dice, device))
     direction_sums = DirectionSums(features_of(first_batch).shape[-1], device)
     sums, sum_of_squared_beliefs, _ = sums_of_fitting_sequences(
-        features_of, rolls, fitting_sequences, number_of_dice, [BELIEF, CENTRED_LOG_BELIEF], device, direction_sums)
+        features_of, rolls, fitting_sequences, number_of_dice, [BELIEF, CENTRED_LOG_BELIEF], device, direction_sums,
+        largest_belief_read)
     probes = fitted_probes(sums)
     on_fitting_sequences = r_squared_on_fitting_sequences(probes[AFFINE], sums, sum_of_squared_beliefs)
     del sums
     scores = held_out_r_squared_of_probes(probes, features_of, rolls, test_sequences, number_of_dice, device,
-                                          direction_sums)
+                                          direction_sums, largest_belief_read)
     return {**scores, AFFINE_ON_FITTING_SEQUENCES: on_fitting_sequences, DIRECTIONS: direction_sums.directions_used()}
 
 
 @torch.no_grad()
-def read_over_training(condition: Condition, number_of_sequences: int) -> None:
-    """Every saved model of a run, in float32 from the checkpoints where there is one, otherwise from the snapshots.
+def read_over_training(condition: Condition, settings: ReadoutSettings, checkpoints_only: bool) -> None:
+    """Every saved model of a run, in float32 from the checkpoints where there is one, otherwise from the snapshots;
+    with checkpoints_only only the checkpoints, which are the untrained model (step 0) and the trained one (300,000).
     The file is written again after every model, and models that are already in it are skipped."""
     model_device = choose_device()
     device = sums_device_of(model_device)
-    path = DIRECTORY / "over_training" / file_name(condition, number_of_sequences)
+    path = DIRECTORY / "over_training" / file_name(condition, settings)
     path.parent.mkdir(parents=True, exist_ok=True)
     rule_excess_loss = infinite_dice_rule_excess_loss(condition.number_of_dice)
-    results = {"infinite-dice rule's excess loss": rule_excess_loss, "readout sequences": number_of_sequences,
+    results = {"infinite-dice rule's excess loss": rule_excess_loss, "readout sequences": settings.number_of_sequences,
                "models": []}
     if path.exists():
         results = json.loads(path.read_text())
@@ -504,9 +537,11 @@ def read_over_training(condition: Condition, number_of_sequences: int) -> None:
     checkpoints = condition.run_directory / "checkpoints"
     snapshots = condition.run_directory / "snapshots"
     checkpoint_steps = saved_steps(checkpoints)
-    all_steps = sorted({*checkpoint_steps, *saved_steps(snapshots)})
+    all_steps = sorted(checkpoint_steps)
+    if not checkpoints_only:
+        all_steps = sorted({*checkpoint_steps, *saved_steps(snapshots)})
     excess_losses = excess_losses_of(condition.run_directory)
-    rolls = readout_rolls(condition.number_of_dice, number_of_sequences)
+    rolls = readout_rolls(condition.number_of_dice, settings.number_of_sequences)
     for step in all_steps:
         if step in steps_read:
             continue
@@ -518,7 +553,8 @@ def read_over_training(condition: Condition, number_of_sequences: int) -> None:
             if rule_excess_loss > 0:  # for K = ∞ the infinite-dice rule is exact: there is no gain to share
                 row["share of the gain"] = 1 - excess_losses[step] / rule_excess_loss
         features_of = features_of_model(model, model_device, device)
-        row.update(scores_on_training_dice(features_of, condition.number_of_dice, rolls, device))
+        row.update(scores_on_training_dice(features_of, condition.number_of_dice, rolls, device,
+                                           settings.largest_belief_read))
         results["models"].append(row)
         path.write_text(json.dumps(results, indent=1, ensure_ascii=False))
         print(f"{condition.name}, seed {condition.seed}: {row}", flush=True)
@@ -527,8 +563,8 @@ def read_over_training(condition: Condition, number_of_sequences: int) -> None:
 def affine_probe_on_both_kinds_of_dice(features_of: FeaturesOf, number_of_dice: int, training_dice_rolls: np.ndarray,
                                        unseen_rolls: np.ndarray, device: str,
                                        direction_sums_of_training_dice: DirectionSums | None = None,
-                                       direction_sums_of_unseen_dice: DirectionSums | None = None
-                                       ) -> dict[str, float | None]:
+                                       direction_sums_of_unseen_dice: DirectionSums | None = None,
+                                       largest_belief_read: float | None = None) -> dict[str, float | None]:
     """A, B and C of experiments/unseen_dice.py for one reader, and the R² of the two maps on their fitting
     sequences. Each of the direction sums, if given, gets the features of every sequence of its kind of dice."""
     scores = {}
@@ -540,8 +576,9 @@ def affine_probe_on_both_kinds_of_dice(features_of: FeaturesOf, number_of_dice: 
         direction_sums = direction_sums_of_unseen_dice
         if kind_of_dice == TRAINING_DICE:
             direction_sums = direction_sums_of_training_dice
-        sums, sum_of_squared_beliefs, _ = sums_of_fitting_sequences(features_of, rolls, fitting_sequences,
-                                                                    number_of_dice, [BELIEF], device, direction_sums)
+        sums, sum_of_squared_beliefs, _ = sums_of_fitting_sequences(
+            features_of, rolls, fitting_sequences, number_of_dice, [BELIEF], device, direction_sums,
+            largest_belief_read)
         probe = Probe(shared_maps(sums, BELIEF), through_log_belief=False)
         scores[fitting_names[kind_of_dice]] = r_squared_on_fitting_sequences(probe, sums, sum_of_squared_beliefs)
         del sums
@@ -551,14 +588,14 @@ def affine_probe_on_both_kinds_of_dice(features_of: FeaturesOf, number_of_dice: 
         else:
             probes[FIT_ON_TRAINING_TEST_ON_UNSEEN_DICE] = maps_of_training_dice
         scores.update(held_out_r_squared_of_probes(probes, features_of, rolls, test_sequences, number_of_dice, device,
-                                                   direction_sums))
+                                                   direction_sums, largest_belief_read))
     return scores
 
 
-def fraction_dropped(rolls: np.ndarray, number_of_dice: int, device: str) -> float:
-    """The share of the samples [sequence, position] at which one die has a belief above 0.99."""
+def fraction_dropped(rolls: np.ndarray, number_of_dice: int, device: str, largest_belief_read: float | None) -> float:
+    """The share of the samples [sequence, position] that the belief probes leave out (0 when all are used)."""
     number_of_kept_samples = 0.0
-    for batch in batches_of(rolls, np.arange(len(rolls)), number_of_dice, device):
+    for batch in batches_of(rolls, np.arange(len(rolls)), number_of_dice, device, largest_belief_read):
         number_of_kept_samples += float(batch.is_kept.sum())
     return 1 - number_of_kept_samples / (len(rolls) * len(READOUT_POSITIONS))
 
@@ -586,7 +623,7 @@ def directions_of(features_of: FeaturesOf, number_of_features: int, number_of_di
 
 
 @torch.no_grad()
-def read_unseen_dice(condition: Condition, number_of_sequences: int) -> None:
+def read_unseen_dice(condition: Condition, settings: ReadoutSettings) -> None:
     """The trained model, the untrained model and the counts on both kinds of dice, the two models' directions on
     the unseen-dice sequences, and the next-roll losses. For K = ∞ there is no belief over finitely many dice and
     every die is new, so only the directions on the unseen-dice sequences are written."""
@@ -596,24 +633,25 @@ def read_unseen_dice(condition: Condition, number_of_sequences: int) -> None:
     checkpoints = condition.run_directory / "checkpoints"
     trained_model = load_model(condition.model_config, checkpoints, LONG_RUN_STEPS, model_device)
     untrained_model = load_model(condition.model_config, checkpoints, 0, model_device)
-    unseen_rolls = unseen_dice_rolls(number_of_sequences)
+    unseen_rolls = unseen_dice_rolls(settings.number_of_sequences)
     features_of_models = {
         TRAINED: features_of_model(trained_model, model_device, device),
         UNTRAINED: features_of_model(untrained_model, model_device, device),
     }
-    path = DIRECTORY / "unseen_dice" / file_name(condition, number_of_sequences)
+    path = DIRECTORY / "unseen_dice" / file_name(condition, settings)
     path.parent.mkdir(parents=True, exist_ok=True)
     if number_of_dice is INFINITELY_MANY:
-        readouts = {"number of dice": None, "readout sequences": number_of_sequences, DIRECTIONS_ON_UNSEEN_DICE: {}}
+        readouts = {"number of dice": None, "readout sequences": settings.number_of_sequences,
+                    DIRECTIONS_ON_UNSEEN_DICE: {}}
         for reader, features_of in features_of_models.items():
             readouts[DIRECTIONS_ON_UNSEEN_DICE][reader] = directions_of(features_of, condition.width, number_of_dice,
                                                                          unseen_rolls, device)
         path.write_text(json.dumps(readouts, indent=1, ensure_ascii=False))
         print(f"{path.stem}: {readouts}", flush=True)
         return
-    training_dice_rolls = readout_rolls(number_of_dice, number_of_sequences)
+    training_dice_rolls = readout_rolls(number_of_dice, settings.number_of_sequences)
 
-    losses_path = DIRECTORY / "losses" / file_name(condition, number_of_sequences)
+    losses_path = DIRECTORY / "losses" / file_name(condition, settings)
     losses_path.parent.mkdir(parents=True, exist_ok=True)
     log_predictions = {
         MODEL: model_log_predictions(trained_model, unseen_rolls, model_device),
@@ -623,14 +661,15 @@ def read_unseen_dice(condition: Condition, number_of_sequences: int) -> None:
     losses = {prediction: loss_at_readout_positions(unseen_rolls, log_prediction)
               for prediction, log_prediction in log_predictions.items()}
     losses_path.write_text(json.dumps(
-        {"number of dice": number_of_dice, "readout sequences": number_of_sequences,
+        {"number of dice": number_of_dice, "readout sequences": settings.number_of_sequences,
          "input positions": READOUT_POSITIONS.tolist(), "next-roll loss": losses}, indent=1, ensure_ascii=False))
 
     readouts = {
         "number of dice": number_of_dice,
-        "readout sequences": number_of_sequences,
-        "fraction dropped": {TRAINING_DICE: fraction_dropped(training_dice_rolls, number_of_dice, device),
-                             UNSEEN_DICE: fraction_dropped(unseen_rolls, number_of_dice, device)},
+        "readout sequences": settings.number_of_sequences,
+        "fraction dropped": {
+            TRAINING_DICE: fraction_dropped(training_dice_rolls, number_of_dice, device, settings.largest_belief_read),
+            UNSEEN_DICE: fraction_dropped(unseen_rolls, number_of_dice, device, settings.largest_belief_read)},
         "belief R²": {},
         DIRECTIONS_ON_UNSEEN_DICE: {},
     }
@@ -638,43 +677,39 @@ def read_unseen_dice(condition: Condition, number_of_sequences: int) -> None:
         direction_sums = DirectionSums(condition.width, device)
         readouts["belief R²"][reader] = affine_probe_on_both_kinds_of_dice(
             features_of, number_of_dice, training_dice_rolls, unseen_rolls, device,
-            direction_sums_of_unseen_dice=direction_sums)
+            direction_sums_of_unseen_dice=direction_sums, largest_belief_read=settings.largest_belief_read)
         readouts[DIRECTIONS_ON_UNSEEN_DICE][reader] = direction_sums.directions_used()
     readouts["belief R²"][COUNTS_ONLY] = affine_probe_on_both_kinds_of_dice(
-        counts_as_features, number_of_dice, training_dice_rolls, unseen_rolls, device)
+        counts_as_features, number_of_dice, training_dice_rolls, unseen_rolls, device,
+        largest_belief_read=settings.largest_belief_read)
     path.write_text(json.dumps(readouts, indent=1, ensure_ascii=False))
     print(f"{path.stem}: {readouts}", flush=True)
 
 
-def size_part_of(number_of_sequences: int) -> str:
-    """What a file's name says about its readout sequences, e.g. "-64000-sequences"."""
-    return f"-{number_of_sequences}-sequences"
+def path_of_null_model(number_of_dice: int, settings: ReadoutSettings) -> Path:
+    return DIRECTORY / "null_model" / f"K-{number_of_dice}{settings.file_name_part}.json"
 
 
-def path_of_null_model(number_of_dice: int, number_of_sequences: int) -> Path:
-    return DIRECTORY / "null_model" / f"K-{number_of_dice}{size_part_of(number_of_sequences)}.json"
-
-
-def path_of_exact_log_belief(number_of_sequences: int) -> Path:
-    return DIRECTORY / f"exact_log_belief{size_part_of(number_of_sequences)}.json"
+def path_of_exact_log_belief(settings: ReadoutSettings) -> Path:
+    return DIRECTORY / f"exact_log_belief{settings.file_name_part}.json"
 
 
 @torch.no_grad()
-def read_null_model(number_of_dice: int, number_of_sequences: int) -> None:
+def read_null_model(number_of_dice: int, settings: ReadoutSettings) -> None:
     """The null model of the dice figure (covariance rule) with each of its 5 random networks: A, B, C and the
     directions on the training-dice sequences and on the unseen-dice sequences. The file is written again after
     every seed, and seeds that are already in it are skipped."""
     model_device = choose_device()
     device = sums_device_of(model_device)
-    path = path_of_null_model(number_of_dice, number_of_sequences)
+    path = path_of_null_model(number_of_dice, settings)
     path.parent.mkdir(parents=True, exist_ok=True)
-    results = {"number of dice": number_of_dice, "readout sequences": number_of_sequences, "seeds": {}}
+    results = {"number of dice": number_of_dice, "readout sequences": settings.number_of_sequences, "seeds": {}}
     if path.exists():
         results = json.loads(path.read_text())
     null_model = null_model_of(number_of_dice)
     model_config = Condition(number_of_dice).model_config
-    training_dice_rolls = readout_rolls(number_of_dice, number_of_sequences)
-    unseen_rolls = unseen_dice_rolls(number_of_sequences)
+    training_dice_rolls = readout_rolls(number_of_dice, settings.number_of_sequences)
+    unseen_rolls = unseen_dice_rolls(settings.number_of_sequences)
     for seed in SEEDS:
         name = f"seed {seed}"
         if name in results["seeds"]:
@@ -686,28 +721,28 @@ def read_null_model(number_of_dice: int, number_of_sequences: int) -> None:
         direction_sums_of_unseen_dice = DirectionSums(width, device)
         scores = affine_probe_on_both_kinds_of_dice(features_of, number_of_dice, training_dice_rolls, unseen_rolls,
                                                     device, direction_sums_of_training_dice,
-                                                    direction_sums_of_unseen_dice)
+                                                    direction_sums_of_unseen_dice, settings.largest_belief_read)
         results["seeds"][name] = {**scores, DIRECTIONS: direction_sums_of_training_dice.directions_used(),
                                   DIRECTIONS_ON_UNSEEN_DICE: direction_sums_of_unseen_dice.directions_used()}
         path.write_text(json.dumps(results, indent=1, ensure_ascii=False))
         print(f"null model, K = {number_of_dice}, {name}: {results['seeds'][name]}", flush=True)
 
 
-def read_exact_log_belief(number_of_sequences: int) -> None:
+def read_exact_log_belief(settings: ReadoutSettings) -> None:
     """For every K, the directions that hold 95% of the variance of the exact log belief over the K dice minus its
     mean over the dice, on the training-dice sequences and on the unseen-dice sequences (the reference line of the
     figure's panel (b)). Writes {"directions": {K: directions}, "directions on unseen dice": {K: directions}}."""
     device = sums_device_of(choose_device())
-    path = path_of_exact_log_belief(number_of_sequences)
+    path = path_of_exact_log_belief(settings)
     path.parent.mkdir(parents=True, exist_ok=True)
-    results = {"readout sequences": number_of_sequences, DIRECTIONS: {}, DIRECTIONS_ON_UNSEEN_DICE: {}}
+    results = {"readout sequences": settings.number_of_sequences, DIRECTIONS: {}, DIRECTIONS_ON_UNSEEN_DICE: {}}
     if path.exists():
         results = json.loads(path.read_text())
     if DIRECTIONS_ON_UNSEEN_DICE not in results:  # a file from before the unseen-dice directions were counted
         results[DIRECTIONS_ON_UNSEEN_DICE] = {}
-    unseen_rolls = unseen_dice_rolls(number_of_sequences)
+    unseen_rolls = unseen_dice_rolls(settings.number_of_sequences)
     for number_of_dice in DICE_COUNTS:
-        rolls_of_quantity = {DIRECTIONS: readout_rolls(number_of_dice, number_of_sequences),
+        rolls_of_quantity = {DIRECTIONS: readout_rolls(number_of_dice, settings.number_of_sequences),
                              DIRECTIONS_ON_UNSEEN_DICE: unseen_rolls}
         for quantity, rolls in rolls_of_quantity.items():
             if str(number_of_dice) in results[quantity]:
@@ -747,11 +782,11 @@ def markdown_table(title: str, columns: list[str], rows: list[list[str]]) -> lis
     return lines + [""]
 
 
-def rows_of_training(step: int, number_of_sequences: int) -> list[list[str]]:
+def rows_of_training(step: int, settings: ReadoutSettings) -> list[list[str]]:
     """A row per run that has been read over training, from its model at this step."""
     rows = []
     for condition in long_runs():
-        results = saved(DIRECTORY / "over_training" / file_name(condition, number_of_sequences))
+        results = saved(DIRECTORY / "over_training" / file_name(condition, settings))
         if results is None:
             continue
         rows_of_step = [row for row in results["models"] if row["step"] == step]
@@ -768,7 +803,7 @@ def rows_of_training(step: int, number_of_sequences: int) -> list[list[str]]:
     return rows
 
 
-def rows_of_unseen_dice(reader: str, number_of_sequences: int) -> list[list[str]]:
+def rows_of_unseen_dice(reader: str, settings: ReadoutSettings) -> list[list[str]]:
     """A row per run that has been read on unseen dice: the dropped shares, A, B, C, and the directions on the
     unseen-dice sequences ("–" where a file has none: the counts, and files from before they were counted). The
     counts are the same for every width, so they are only shown once per K. K = ∞ has only the directions."""
@@ -776,7 +811,7 @@ def rows_of_unseen_dice(reader: str, number_of_sequences: int) -> list[list[str]
     for condition in long_runs():
         if reader == COUNTS_ONLY and condition.width != WIDTHS[0]:
             continue
-        results = saved(DIRECTORY / "unseen_dice" / file_name(condition, number_of_sequences))
+        results = saved(DIRECTORY / "unseen_dice" / file_name(condition, settings))
         if results is None:
             continue
         directions = "–"
@@ -797,10 +832,10 @@ def rows_of_unseen_dice(reader: str, number_of_sequences: int) -> list[list[str]
     return rows
 
 
-def rows_of_null_model(number_of_sequences: int) -> list[list[str]]:
+def rows_of_null_model(settings: ReadoutSettings) -> list[list[str]]:
     rows = []
     for number_of_dice in NULL_MODEL_DICE_COUNTS_READ:
-        results = saved(path_of_null_model(number_of_dice, number_of_sequences))
+        results = saved(path_of_null_model(number_of_dice, settings))
         if results is None:
             continue
         scores_of_seeds = list(results["seeds"].values())
@@ -816,8 +851,8 @@ def rows_of_null_model(number_of_sequences: int) -> list[list[str]]:
     return rows
 
 
-def rows_of_exact_log_belief(number_of_sequences: int) -> list[list[str]]:
-    results = saved(path_of_exact_log_belief(number_of_sequences))
+def rows_of_exact_log_belief(settings: ReadoutSettings) -> list[list[str]]:
+    results = saved(path_of_exact_log_belief(settings))
     if results is None:
         return []
     rows = []
@@ -829,11 +864,11 @@ def rows_of_exact_log_belief(number_of_sequences: int) -> list[list[str]]:
     return rows
 
 
-def rows_of_losses(number_of_sequences: int) -> list[list[str]]:
+def rows_of_losses(settings: ReadoutSettings) -> list[list[str]]:
     """The next-roll loss on unseen dice of every run that has been read, averaged over the readout positions."""
     rows = []
     for condition in long_runs():
-        results = saved(DIRECTORY / "losses" / file_name(condition, number_of_sequences))
+        results = saved(DIRECTORY / "losses" / file_name(condition, settings))
         if results is None:
             continue
         cells = [condition.name, k_of(condition)]
@@ -843,28 +878,72 @@ def rows_of_losses(number_of_sequences: int) -> list[list[str]]:
     return rows
 
 
-def rows_of_both_readout_sizes(number_of_sequences: int) -> list[list[str]]:
-    """A row per run that has been read on training dice with 2000 and with this number of sequences: the affine
-    probe's R² on its test sequences and on its fitting sequences."""
+def belief_r_squared_of(reader: str, condition: Condition, probe: str, settings: ReadoutSettings) -> list[float]:
+    """The belief R² of one probe (A, B or C) with these settings: one value for a trained model, an untrained model or
+    the counts, one per random network for the null model; [] where it has not been read."""
+    if reader == NULL_MODEL:
+        results = saved(path_of_null_model(condition.number_of_dice, settings))
+        return [] if results is None else [scores[probe] for scores in results["seeds"].values()]
+    results = saved(DIRECTORY / "unseen_dice" / file_name(condition, settings))
+    return [] if results is None else [results["belief R²"][reader][probe]]
+
+
+def rows_of_comparison(reader: str, probe: str) -> list[list[str]]:
+    """A row per model and K: the belief R² with the 0.99 rule and 16000 sequences (the earlier numbers), with the rule
+    and 64000, with all positions and 64000, and the last difference, in bold where it is more than 0.01."""
+    if reader == NULL_MODEL:
+        conditions = [Condition(number_of_dice) for number_of_dice in NULL_MODEL_DICE_COUNTS_READ]
+    else:
+        conditions = [condition for condition in long_runs() if condition.number_of_dice is not INFINITELY_MANY]
     rows = []
-    for condition in long_runs():
-        cells = [condition.name, k_of(condition)]
-        for size in [READOUT_SEQUENCES, number_of_sequences]:
-            results = saved(DIRECTORY / "unseen_dice" / file_name(condition, size))
-            if results is None:
-                break
-            scores = results["belief R²"][TRAINED]
-            cells.append(formatted(scores[FIT_AND_TEST_ON_TRAINING_DICE]))
-            cells.append(formatted(scores[FITTING_SEQUENCES_OF_TRAINING_DICE]))
-        if len(cells) == 6:
-            rows.append(cells)
+    for condition in conditions:
+        if reader == COUNTS_ONLY and condition.width != WIDTHS[0]:
+            continue
+        means = []
+        for settings in [EARLIER_READOUT, WITH_THE_RULE, ReadoutSettings()]:
+            values = belief_r_squared_of(reader, condition, probe, settings)
+            means.append(np.mean(values) if values else None)
+        if None in means:
+            continue
+        change = means[2] - means[1]
+        shown_change = f"{change:+.3f}"
+        if abs(change) > NOTABLE_CHANGE:
+            shown_change = f"**{shown_change}**"
+        width = "–" if reader == COUNTS_ONLY else str(condition.width)
+        rows.append([width, k_of(condition), *[formatted(mean) for mean in means], shown_change])
     return rows
 
 
-def write_table(number_of_sequences: int) -> None:
-    """results/dice_long_runs/table-<number of sequences>-sequences.md, from every readout with this number of
-    sequences that is there."""
-    fitting_sequences, test_sequences = split_sequences(number_of_sequences)
+def write_comparison() -> None:
+    """results/dice_long_runs/comparison-of-positions.md: the belief R² before and after all positions were used."""
+    columns = ["width", "K", "0.99 rule, 16000 sequences (before)", "0.99 rule, 64000 sequences",
+               "all positions, 64000 sequences (after)", "change by the rule alone"]
+    lines = [
+        "# Belief R² with and without the positions at which one die is almost certain",
+        "",
+        "Before: positions at which one die has a belief above 0.99 left out. After: all input positions 8-63, the same"
+        f" for every K. Last column: after minus the 0.99 rule, both with {READOUT_SEQUENCES_BY_DEFAULT} sequences; in"
+        f" bold where it is more than {NOTABLE_CHANGE}. Affine probe, held-out R²; null model: mean over 5 random"
+        " networks.",
+        "",
+    ]
+    titles_of_probes = {FIT_AND_TEST_ON_UNSEEN_DICE: "B, fit and test on unseen dice (the dice figure)",
+                        FIT_AND_TEST_ON_TRAINING_DICE: "A, fit and test on training dice",
+                        FIT_ON_TRAINING_TEST_ON_UNSEEN_DICE: "C, fit on training dice, test on unseen dice"}
+    for probe, title in titles_of_probes.items():
+        for reader in [TRAINED, UNTRAINED, NULL_MODEL, COUNTS_ONLY]:
+            lines += markdown_table(f"{title}: {reader}", columns, rows_of_comparison(reader, probe))
+    (DIRECTORY / "comparison-of-positions.md").write_text("\n".join(lines))
+    print("\n".join(lines))
+
+
+def write_table(settings: ReadoutSettings) -> None:
+    """results/dice_long_runs/table<file name part of the settings>.md, from every readout with these settings that is
+    there."""
+    fitting_sequences, test_sequences = split_sequences(settings.number_of_sequences)
+    positions_used = "all of them"
+    if settings.largest_belief_read is not None:
+        positions_used = f"samples at which one die has a belief above {settings.largest_belief_read} left out"
     unseen_dice_columns = ["model", "K", "dropped, training dice", "dropped, unseen dice", "A", "B", "C",
                            "directions, unseen dice"]
     training_columns = ["model", "K", "width", "excess loss", "share of the gain", "belief R²",
@@ -873,10 +952,9 @@ def write_table(number_of_sequences: int) -> None:
     lines = [
         "# The dice models trained for 300,000 steps",
         "",
-        f"Seed 1, no early stopping. Read with {number_of_sequences} sequences ({len(fitting_sequences)} to fit the"
-        f" probes, {len(test_sequences)} to test them), final-layer"
-        " residual stream, input positions 8-63, samples at which one die has a belief above 0.99 left out. See"
-        " experiments/dice_long_runs.py.",
+        f"Seed 1, no early stopping. Read with {settings.number_of_sequences} sequences ({len(fitting_sequences)} to"
+        f" fit the probes, {len(test_sequences)} to test them), final-layer residual stream, input positions 8-63,"
+        f" {positions_used}. See experiments/dice_long_runs.py.",
         "",
         "Excess loss: nats per roll above the exact prediction, at the last step. Share of the gain: 1 - excess loss /"
         " the infinite-dice rule's excess loss. Belief R²: held-out R² of one affine map for all positions (the dice"
@@ -884,39 +962,30 @@ def write_table(number_of_sequences: int) -> None:
         " log belief. Directions: principal components that hold 95% of the residual stream's variance.",
         "",
         *markdown_table("Trained models (step 300,000)", training_columns,
-                        rows_of_training(LONG_RUN_STEPS, number_of_sequences)),
+                        rows_of_training(LONG_RUN_STEPS, settings)),
         "A: fit and test on training dice (the belief R² above). B: fit and test on sequences rolled with dice outside"
-        " the pool. C: fit on training dice, test on unseen dice. Dropped: the share of samples at which one die has a"
-        " belief above 0.99. The dice figure shows B and the directions on the unseen-dice sequences.",
+        " the pool. C: fit on training dice, test on unseen dice. Dropped: the share of samples that the belief probes"
+        " leave out. The dice figure shows B and the directions on the unseen-dice sequences.",
         "",
         *markdown_table("Trained models on training dice and on unseen dice", unseen_dice_columns,
-                        rows_of_unseen_dice(TRAINED, number_of_sequences)),
+                        rows_of_unseen_dice(TRAINED, settings)),
         *markdown_table("Untrained models (step 0 of the runs)", training_columns,
-                        rows_of_training(0, number_of_sequences)),
+                        rows_of_training(0, settings)),
         *markdown_table("Untrained models on training dice and on unseen dice", unseen_dice_columns,
-                        rows_of_unseen_dice(UNTRAINED, number_of_sequences)),
-        *markdown_table("Counts only", unseen_dice_columns, rows_of_unseen_dice(COUNTS_ONLY, number_of_sequences)),
+                        rows_of_unseen_dice(UNTRAINED, settings)),
+        *markdown_table("Counts only", unseen_dice_columns, rows_of_unseen_dice(COUNTS_ONLY, settings)),
         *markdown_table("Null model, width 128 (mean ± s.d. over its random networks)",
                         ["K", "random networks", "A", "B", "C", "directions", "directions, unseen dice"],
-                        rows_of_null_model(number_of_sequences)),
+                        rows_of_null_model(settings)),
         *markdown_table("Exact log belief minus its mean over the dice",
                         ["K", "directions", "directions, unseen dice"],
-                        rows_of_exact_log_belief(number_of_sequences)),
+                        rows_of_exact_log_belief(settings)),
         *markdown_table("Next-roll loss on unseen dice (nats per roll, mean over input positions 8-63)",
                         ["model", "K", "model", "Bayes over the K dice", "infinite-dice rule"],
-                        rows_of_losses(number_of_sequences)),
-        f"The affine probe on training dice (A) with the 2000 readout sequences of experiments/dice.py and with"
-        f" {number_of_sequences}:"
-        " more sequences raise the held-out R² and lower the R² on the fitting sequences; the R² that infinitely many"
-        " sequences would give lies between them.",
-        "",
-        *markdown_table(f"Belief R² with 2000 and with {number_of_sequences} readout sequences",
-                        ["model", "K", "held out, 2000", "fitting sequences, 2000",
-                         f"held out, {number_of_sequences}", f"fitting sequences, {number_of_sequences}"],
-                        rows_of_both_readout_sizes(number_of_sequences)),
+                        rows_of_losses(settings)),
     ]
     DIRECTORY.mkdir(parents=True, exist_ok=True)
-    (DIRECTORY / f"table{size_part_of(number_of_sequences)}.md").write_text("\n".join(lines))
+    (DIRECTORY / f"table{settings.file_name_part}.md").write_text("\n".join(lines))
     print("\n".join(lines))
 
 
@@ -925,26 +994,35 @@ def main() -> None:
     parser.add_argument("--sequences", type=int, default=READOUT_SEQUENCES_BY_DEFAULT,
                         help=f"readout sequences (default {READOUT_SEQUENCES_BY_DEFAULT}; {READOUT_SEQUENCES}: those "
                              "of the readouts with 2000 sequences)")
+    parser.add_argument("--leave-out-certain-positions", action="store_true",
+                        help=f"the earlier rule: no belief probe at positions with a belief above {LARGEST_BELIEF_READ}")
     commands = parser.add_subparsers(dest="command", required=True)
     for command in ["over-training", "unseen-dice"]:
         command_parser = commands.add_parser(command)
         command_parser.add_argument("model", help='e.g. "K-100-width-512" or "continuous"')
+        if command == "over-training":
+            command_parser.add_argument("--checkpoints-only", action="store_true", help="only steps 0 and 300,000")
     null_model_parser = commands.add_parser("null-model")
     null_model_parser.add_argument("dice_counts", nargs="*", type=int, default=NULL_MODEL_DICE_COUNTS_READ)
     commands.add_parser("exact-log-belief")
     commands.add_parser("table")
+    commands.add_parser("compare")
     arguments = parser.parse_args()
+    largest_belief_read = LARGEST_BELIEF_READ if arguments.leave_out_certain_positions else None
+    settings = ReadoutSettings(arguments.sequences, largest_belief_read)
     if arguments.command == "null-model":
         for number_of_dice in arguments.dice_counts:
-            read_null_model(number_of_dice, arguments.sequences)
+            read_null_model(number_of_dice, settings)
     elif arguments.command == "exact-log-belief":
-        read_exact_log_belief(arguments.sequences)
+        read_exact_log_belief(settings)
     elif arguments.command == "table":
-        write_table(arguments.sequences)
+        write_table(settings)
+    elif arguments.command == "compare":
+        write_comparison()
     elif arguments.command == "over-training":
-        read_over_training(long_run(arguments.model), arguments.sequences)
+        read_over_training(long_run(arguments.model), settings, arguments.checkpoints_only)
     else:
-        read_unseen_dice(long_run(arguments.model), arguments.sequences)
+        read_unseen_dice(long_run(arguments.model), settings)
 
 
 if __name__ == "__main__":
