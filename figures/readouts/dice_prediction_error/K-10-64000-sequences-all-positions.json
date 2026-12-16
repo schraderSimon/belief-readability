@@ -1,0 +1,41 @@
+{
+ "infinite-dice rule": {
+  "KL": 0.025315207468728822,
+  "share of predictions clipped": 0.0
+ },
+ "widths": {
+  "128": {
+   "model": {
+    "KL": 1.0519715080789834e-05,
+    "share of predictions clipped": 0.0
+   },
+   "linearly read-out belief": {
+    "KL": 0.00013866354465466547,
+    "share of predictions clipped": 0.0
+   },
+   "belief R² of the probe": 0.9963192574176372
+  },
+  "256": {
+   "model": {
+    "KL": 1.0365523243151716e-05,
+    "share of predictions clipped": 0.0
+   },
+   "linearly read-out belief": {
+    "KL": 8.503763933926083e-05,
+    "share of predictions clipped": 0.0
+   },
+   "belief R² of the probe": 0.9981027385545919
+  },
+  "512": {
+   "model": {
+    "KL": 1.1373868408509271e-05,
+    "share of predictions clipped": 0.0
+   },
+   "linearly read-out belief": {
+    "KL": 4.0518189424811205e-05,
+    "share of predictions clipped": 0.0
+   },
+   "belief R² of the probe": 0.9989245475537119
+  }
+ }
+}

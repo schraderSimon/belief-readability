@@ -1,0 +1,273 @@
+"""How much worse than Bayes the next roll of a die is predicted from each way of representing the belief.
+
+Four predictions of the next roll are compared with the exact one, which is Bayes over the K dice of the pool. The
+error of a prediction is the mean KL(exact ‖ prediction), in nats per roll:
+
+    model                        the trained model's own prediction: its softmax over the six faces, renormalised
+                                 without the beginning token. This is the model's excess loss.
+    linearly read-out belief     the output of the dice figure's affine probe, fitted on the fitting sequences, taken
+                                 as a belief: Σ_k (probe's belief in die k) * (face probabilities of die k)
+    best linear belief           the same with the exact belief projected onto its top d principal components, d the
+                                 model's width (experiments/dice_linear_ceiling.py). Only for K - 1 > d; with fewer
+                                 dice the projection is the exact belief and the error 0. "Best" is in the squared
+                                 error of the belief, not in this KL: another linear belief can predict better.
+    infinite-dice rule           (3 + c_j) / (18 + n) from the face counts c: a learner that does not know the K dice
+
+A linear belief can have negative entries, and so can its prediction. Predictions from linear beliefs are therefore
+clipped at 1e-12 and renormalised; the share of predictions with a clipped face is saved next to the error.
+The read-out belief's error depends on this floor, because a clipped face that Bayes expects costs up to log(1e12) = 28
+nats. E.g. K = 200, width 128: 1% of the predictions are clipped and make up 78% of the error, 0.0071; a floor of 1e-3
+gives 0.0022. The best linear belief's predictions are never clipped.
+
+    uv run python -m experiments.dice_prediction_error read             every K of the dice figure, all three widths
+    uv run python -m experiments.dice_prediction_error read 1000 5000   only these K
+    uv run python -m experiments.dice_prediction_error table
+
+Sequences rolled with the K training dice, the 64000 of experiments/dice_long_runs.py, input positions 8-63 and the same
+split: probes and principal components come from the fitting sequences, every error from the test sequences. Models
+trained for 300,000 steps. Writes results/dice_prediction_error/K-<K>-64000-sequences-all-positions.json and table.md.
+"""
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import torch
+from einops import einsum, rearrange
+
+from belief_readability.probes import activations, split_sequences
+from belief_readability.processes.dice import INFINITELY_MANY, dice_pool, exact_next_roll, rolls_of_inputs
+from belief_readability.settings import RESULTS_DIRECTORY
+from belief_readability.training import choose_device, load_model, mean_divergence
+from belief_readability.transformer import Transformer
+from experiments.dice import READOUT_POSITIONS, WIDTHS
+from experiments.dice_linear_ceiling import PrincipalComponents, principal_components
+from experiments.dice_long_runs import (
+    DICE_COUNTS,
+    LONG_RUN_STEPS,
+    Batch,
+    ReadoutSettings,
+    batches_of,
+    long_run,
+    markdown_table,
+    model_log_predictions,
+    sums_device_of,
+)
+from experiments.dice_readout_size import (
+    AffineMap,
+    ProbeSums,
+    affine_map_from_sums,
+    r_squared_from_sums,
+    readout_rolls,
+)
+
+DIRECTORY = RESULTS_DIRECTORY / "dice_prediction_error"
+SMALLEST_PROBABILITY = 1e-12  # predictions from linear beliefs are clipped here
+
+MODEL = "model"
+LINEARLY_READ_OUT_BELIEF = "linearly read-out belief"
+BEST_LINEAR_BELIEF = "best linear belief"
+INFINITE_DICE_RULE = "infinite-dice rule"
+WIDTHS_PART = "widths"
+ERROR = "KL"
+CLIPPED_SHARE = "share of predictions clipped"
+PROBE_R_SQUARED = "belief R² of the probe"
+
+
+def has_best_linear_belief(number_of_dice: int, width: int) -> bool:
+    """K beliefs sum to 1, so they vary in K - 1 dimensions. Only if these are more than the width is something lost."""
+    return number_of_dice - 1 > width
+
+
+class PredictionError:
+    """The mean KL(exact ‖ prediction) and the share of clipped predictions, added up over batches of sequences."""
+
+    def __init__(self):
+        self.number_of_sequences = 0
+        self.sum_of_divergences = 0.0  # over the sequences, of the mean over the positions
+        self.sum_of_clipped_shares = 0.0  # the same for the share of the positions at which a face was clipped
+
+    def add(self, exact: np.ndarray, prediction: np.ndarray) -> None:
+        """exact and prediction [sequence, position, face]. The prediction is clipped and renormalised here.
+        E.g. prediction (1.2, -0.2, 0, 0, 0, 0) -> five faces clipped, (1, 1e-12, 1e-12, ...) up to rounding."""
+        is_clipped = (prediction < SMALLEST_PROBABILITY).any(axis=-1)  # [sequence, position]
+        clipped = np.maximum(prediction, SMALLEST_PROBABILITY)
+        renormalised = clipped / clipped.sum(axis=-1, keepdims=True)
+        number_of_sequences = len(exact)
+        self.number_of_sequences += number_of_sequences
+        self.sum_of_divergences += number_of_sequences * mean_divergence(exact, np.log(renormalised))
+        self.sum_of_clipped_shares += number_of_sequences * float(is_clipped.mean())
+
+    def summary(self) -> dict[str, float]:
+        return {ERROR: self.sum_of_divergences / self.number_of_sequences,
+                CLIPPED_SHARE: self.sum_of_clipped_shares / self.number_of_sequences}
+
+
+def next_roll_of_belief(belief: np.ndarray, dice: np.ndarray) -> np.ndarray:
+    """Σ over the dice of belief * face probabilities. belief [sequence, position, die], dice [die, face].
+    E.g. belief (0.75, 0.25) over the dice (0.5, 0.1, 0.1, 0.1, 0.1, 0.1) and a fair one -> face 0 has 0.417."""
+    return einsum(belief, dice, "sequence position die, die face -> sequence position face")
+
+
+def belief_read_by_probe(probe: AffineMap, features: np.ndarray) -> np.ndarray:
+    """features [sequence, position, feature] -> [sequence, position, die]."""
+    feature_mean, belief_mean, weights = probe
+    # A matrix product, not einsum: with thousands of dice numpy's einsum is much slower.
+    return belief_mean + (features - feature_mean) @ weights
+
+
+def projected_belief(principal: PrincipalComponents, width: int, belief: torch.Tensor) -> torch.Tensor:
+    """The exact belief [sequence, position, die] projected onto its top `width` principal components."""
+    components = principal.components[:, :width]
+    coordinates = einsum(belief - principal.mean, components,
+                         "sequence position die, die component -> sequence position component")
+    deviations = einsum(coordinates, components,
+                        "sequence position component, die component -> sequence position die")
+    return principal.mean + deviations
+
+
+def add_to_sums(sums: ProbeSums, features: np.ndarray, belief: np.ndarray) -> None:
+    """features [sequence, position, feature], belief [sequence, position, die]: every position is a sample."""
+    features_of_samples = rearrange(features, "sequence position feature -> (sequence position) feature")
+    belief_of_samples = rearrange(belief, "sequence position die -> (sequence position) die")
+    sums.add(features_of_samples, belief_of_samples)
+
+
+def features_of(model: Transformer, batch: Batch, model_device: str) -> np.ndarray:
+    return activations(model, batch.inputs, READOUT_POSITIONS, model_device)
+
+
+def fitted_probes(models: dict[int, Transformer], rolls: np.ndarray, fitting_sequences: np.ndarray,
+                  number_of_dice: int, model_device: str) -> dict[int, AffineMap]:
+    """{width: the affine probe from that model's residual stream onto the belief}."""
+    sums_of_widths = {width: ProbeSums.of_no_samples(width, number_of_dice) for width in models}
+    for batch in batches_of(rolls, fitting_sequences, number_of_dice, sums_device_of(model_device)):
+        belief = batch.belief.cpu().numpy()
+        for width, model in models.items():
+            add_to_sums(sums_of_widths[width], features_of(model, batch, model_device), belief)
+    return {width: affine_map_from_sums(sums) for width, sums in sums_of_widths.items()}
+
+
+@torch.no_grad()
+def prediction_errors(models: dict[int, Transformer], rolls: np.ndarray, number_of_dice: int,
+                      model_device: str) -> dict:
+    """models {width: trained model}, rolls [sequence, roll] ->
+    {"infinite-dice rule": {"KL": ...}, "widths": {width: {"model": {"KL": ...}, "linearly read-out belief": ...}}}.
+    The probes' belief R² on the test sequences is there to check them against the dice tables (A, training dice)."""
+    device = sums_device_of(model_device)
+    dice = dice_pool()[:number_of_dice]
+    fitting_sequences, test_sequences = split_sequences(len(rolls))
+    probes = fitted_probes(models, rolls, fitting_sequences, number_of_dice, model_device)
+    principal = None
+    if has_best_linear_belief(number_of_dice, min(models)):
+        principal = principal_components(rolls, fitting_sequences, number_of_dice, device)
+
+    error_of_infinite_dice_rule = PredictionError()
+    errors_of_widths = {}
+    test_sums_of_widths = {}
+    for width in models:
+        errors_of_widths[width] = {MODEL: PredictionError(), LINEARLY_READ_OUT_BELIEF: PredictionError()}
+        if has_best_linear_belief(number_of_dice, width):
+            errors_of_widths[width][BEST_LINEAR_BELIEF] = PredictionError()
+        test_sums_of_widths[width] = ProbeSums.of_no_samples(width, number_of_dice)
+
+    for batch in batches_of(rolls, test_sequences, number_of_dice, device):
+        belief = batch.belief.cpu().numpy()
+        exact = next_roll_of_belief(belief, dice)
+        rolls_of_batch = rolls_of_inputs(batch.inputs)
+        infinite_dice_rule = exact_next_roll(rolls_of_batch, INFINITELY_MANY)[:, READOUT_POSITIONS]
+        error_of_infinite_dice_rule.add(exact, infinite_dice_rule)
+        for width, model in models.items():
+            errors = errors_of_widths[width]
+            log_prediction = model_log_predictions(model, rolls_of_batch, model_device)[:, READOUT_POSITIONS]
+            errors[MODEL].add(exact, np.exp(log_prediction))
+            features = features_of(model, batch, model_device)
+            belief_read = belief_read_by_probe(probes[width], features)
+            errors[LINEARLY_READ_OUT_BELIEF].add(exact, next_roll_of_belief(belief_read, dice))
+            add_to_sums(test_sums_of_widths[width], features, belief)
+            if BEST_LINEAR_BELIEF in errors:
+                best_linear_belief = projected_belief(principal, width, batch.belief).cpu().numpy()
+                errors[BEST_LINEAR_BELIEF].add(exact, next_roll_of_belief(best_linear_belief, dice))
+
+    results = {INFINITE_DICE_RULE: error_of_infinite_dice_rule.summary(), WIDTHS_PART: {}}
+    for width, errors in errors_of_widths.items():
+        results_of_width = {prediction: error.summary() for prediction, error in errors.items()}
+        results_of_width[PROBE_R_SQUARED] = r_squared_from_sums(probes[width], test_sums_of_widths[width])
+        results[WIDTHS_PART][width] = results_of_width
+    return results
+
+
+def path_of(number_of_dice: int) -> Path:
+    return DIRECTORY / f"K-{number_of_dice}{ReadoutSettings().file_name_part}.json"
+
+
+def read_prediction_errors(number_of_dice: int) -> None:
+    model_device = choose_device()
+    models = {}
+    for width in WIDTHS:
+        width_part = "" if width == WIDTHS[0] else f"-width-{width}"
+        condition = long_run(f"K-{number_of_dice}{width_part}")
+        checkpoints = condition.run_directory / "checkpoints"
+        models[width] = load_model(condition.model_config, checkpoints, LONG_RUN_STEPS, model_device)
+    rolls = readout_rolls(number_of_dice, ReadoutSettings().number_of_sequences)
+    results = prediction_errors(models, rolls, number_of_dice, model_device)
+    DIRECTORY.mkdir(parents=True, exist_ok=True)
+    path_of(number_of_dice).write_text(json.dumps(results, indent=1, ensure_ascii=False))
+    print(f"K = {number_of_dice}: {results}", flush=True)
+
+
+def formatted_error(error: dict[str, float] | None) -> str:
+    """Three significant digits, because the errors span several powers of ten. E.g. 0.000123 -> "1.23e-04"."""
+    return "–" if error is None else f"{error[ERROR]:.2e}"
+
+
+def formatted_share(error: dict[str, float] | None) -> str:
+    return "–" if error is None else f"{100 * error[CLIPPED_SHARE]:.2f}%"
+
+
+def write_table() -> None:
+    columns = ["K", MODEL, LINEARLY_READ_OUT_BELIEF, BEST_LINEAR_BELIEF, INFINITE_DICE_RULE,
+               "clipped: read-out belief", "clipped: best linear belief"]
+    lines = [
+        "# The prediction error of each way of representing the belief",
+        "",
+        "Mean KL(exact next-roll distribution of Bayes over the K dice ‖ prediction), in nats per roll, on the test"
+        f" sequences of {ReadoutSettings().number_of_sequences} rolled with the training dice, input positions 8-63;"
+        " models trained for 300,000 steps. The best linear belief is the exact belief projected onto its top"
+        " principal components, as many as the width; – where K - 1 <= width, because it is then exact (error 0)."
+        f" Clipped: the share of predictions in which a face had less than {SMALLEST_PROBABILITY}. See"
+        " experiments/dice_prediction_error.py.",
+        "",
+    ]
+    for width in WIDTHS:
+        rows = []
+        for number_of_dice in DICE_COUNTS:
+            results = json.loads(path_of(number_of_dice).read_text())
+            errors = results[WIDTHS_PART][str(width)]
+            best_linear_belief = errors.get(BEST_LINEAR_BELIEF)
+            rows.append([str(number_of_dice), formatted_error(errors[MODEL]),
+                         formatted_error(errors[LINEARLY_READ_OUT_BELIEF]), formatted_error(best_linear_belief),
+                         formatted_error(results[INFINITE_DICE_RULE]),
+                         formatted_share(errors[LINEARLY_READ_OUT_BELIEF]), formatted_share(best_linear_belief)])
+        lines.extend(markdown_table(f"Width {width}", columns, rows))
+    (DIRECTORY / "table.md").write_text("\n".join(lines))
+    print("\n".join(lines))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    read_parser = commands.add_parser("read")
+    read_parser.add_argument("dice_counts", nargs="*", type=int, default=DICE_COUNTS)
+    commands.add_parser("table")
+    arguments = parser.parse_args()
+    if arguments.command == "table":
+        write_table()
+    else:
+        for number_of_dice in arguments.dice_counts:
+            read_prediction_errors(number_of_dice)
+
+
+if __name__ == "__main__":
+    main()
