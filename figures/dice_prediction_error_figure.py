@@ -3,10 +3,11 @@ dice K. One panel per width, one shared logarithmic axis.
 
 The error is the mean KL(Bayes over the K dice ‖ prediction) in nats per roll (experiments/dice_prediction_error.py).
 Solid with markers: the trained model's own prediction. Dashed: the prediction from the belief that the affine probe
-reads from its residual stream. Dotted: the prediction from the exact belief projected onto its top `width` principal
-components, only for K - 1 > width (with fewer dice the projection is exact). Grey: the infinite-dice rule. Light grey,
-dash-dotted: uniform guessing, 1/6 for every face. These two are the same in every panel. Sequences rolled with the K
-training dice, input positions 8-63, held-out sequences.
+reads from its residual stream. Dash-dotted with small markers: the same with a probe that sees only the principal
+components that hold 95% of the residual stream's variance. Dotted: the prediction from the exact belief projected onto
+its top `width` principal components, only for K - 1 > width (with fewer dice the projection is exact). Grey: the
+infinite-dice rule. Light grey, dash-dotted: uniform guessing, 1/6 for every face. These two are the same in every
+panel. Sequences rolled with the K training dice, input positions 8-63, held-out sequences.
 
 Reads readouts/dice_prediction_error.
 Usage: python dice_prediction_error_figure.py [output.png]
@@ -28,11 +29,14 @@ LABELLED_DICE_COUNTS = [2, 10, 100, 1000, 5000]
 LABELLED_ERRORS = [1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1]
 MODEL = "model"
 LINEARLY_READ_OUT_BELIEF = "linearly read-out belief"
+HIGH_VARIANCE_BELIEF = "high-variance belief"
 BEST_LINEAR_BELIEF = "best linear belief"
 INFINITE_DICE_RULE = "infinite-dice rule"
 UNIFORM_GUESSING = "uniform guessing"
 UNIFORM_COLOUR = "#b5b5b5"  # lighter than the grey of the infinite-dice rule
 DASHED_LINE_WIDTH = 1.3
+DASH_DOTTED_LINE_WIDTH = 1.0
+SMALL_MARKER_SIZE = 2
 DOTTED_LINE_WIDTH = 1.6
 GREY_LINE_WIDTH = 1.2
 
@@ -66,6 +70,8 @@ def draw_panel(ax, width: int, readouts: dict[int, dict]) -> None:
     ax.plot(list(readouts), errors_of_rule, color=NULL_COLOUR, lw=GREY_LINE_WIDTH, zorder=1)
     ax.plot(*line_of(BEST_LINEAR_BELIEF, width, readouts), ":", color=colour, lw=DOTTED_LINE_WIDTH, zorder=2)
     ax.plot(*line_of(LINEARLY_READ_OUT_BELIEF, width, readouts), "--", color=colour, lw=DASHED_LINE_WIDTH, zorder=2)
+    ax.plot(*line_of(HIGH_VARIANCE_BELIEF, width, readouts), "-.", color=colour, marker=MARKER_OF_WIDTH[width],
+            ms=SMALL_MARKER_SIZE, lw=DASH_DOTTED_LINE_WIDTH, zorder=2)
     ax.plot(*line_of(MODEL, width, readouts), color=colour, marker=MARKER_OF_WIDTH[width],
             ms=MARKER_SIZE_OF_WIDTH[width], lw=LINE_WIDTH_OF_WIDTH[width], zorder=3)
     ax.set_xscale("log")
@@ -85,6 +91,8 @@ def legend_handles() -> list[Line2D]:
     return [
         Line2D([], [], color="black", marker="o", ms=3, lw=1.5, label="trained model"),
         Line2D([], [], color="black", ls="--", lw=DASHED_LINE_WIDTH, label="linearly read-out belief"),
+        Line2D([], [], color="black", ls="-.", marker="o", ms=SMALL_MARKER_SIZE, lw=DASH_DOTTED_LINE_WIDTH,
+               label="read out from 95%-variance directions"),
         Line2D([], [], color="black", ls=":", lw=DOTTED_LINE_WIDTH, label="best linear belief of that width"),
         Line2D([], [], color=NULL_COLOUR, lw=GREY_LINE_WIDTH, label="infinite-dice rule"),
         Line2D([], [], color=UNIFORM_COLOUR, ls="-.", lw=GREY_LINE_WIDTH, label="uniform guessing"),

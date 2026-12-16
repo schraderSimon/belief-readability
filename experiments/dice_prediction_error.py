@@ -1,16 +1,21 @@
 """How much worse than Bayes the next roll of a die is predicted from each way of representing the belief.
 
-Five predictions of the next roll are compared with the exact one, which is Bayes over the K dice of the pool. The
+Six predictions of the next roll are compared with the exact one, which is Bayes over the K dice of the pool. The
 error of a prediction is the mean KL(exact ‖ prediction), in nats per roll:
 
     model                        the trained model's own prediction: its softmax over the six faces, renormalised
                                  without the beginning token. This is the model's excess loss.
     linearly read-out belief     the output of the dice figure's affine probe, fitted on the fitting sequences, taken
                                  as a belief: Σ_k (probe's belief in die k) * (face probabilities of die k)
-    best linear belief           the same with the exact belief projected onto its top d principal components, d the
-                                 model's width (experiments/dice_linear_ceiling.py). Only for K - 1 > d; with fewer
-                                 dice the projection is the exact belief and the error 0. "Best" is in the squared
-                                 error of the belief, not in this KL: another linear belief can predict better.
+    high-variance belief         the same with a probe that sees the residual stream only along its top principal
+                                 components, as many as hold 95% of its variance after each position's mean is removed
+                                 (the directions of the dice figure's panel (b), here of the fitting sequences)
+    best linear belief           the same, but the belief is not a probe's output: it is the exact belief projected onto
+                                 its top d principal components, d the model's width
+                                 (experiments/dice_linear_ceiling.py). Only for K - 1 > d; with fewer dice the
+                                 projection is the exact belief and the error 0.
+                                 "Best" is in the squared error of the belief, not in this KL: another linear belief
+                                 can predict better.
     infinite-dice rule           (3 + c_j) / (18 + n) from the face counts c: a learner that does not know the K dice
     uniform guessing             1/6 for every face: a learner that does not even count the rolls
 
@@ -18,7 +23,8 @@ A linear belief can have negative entries, and so can its prediction. Prediction
 clipped at 1e-12 and renormalised; the share of predictions with a clipped face is saved next to the error.
 The read-out belief's error depends on this floor, because a clipped face that Bayes expects costs up to log(1e12) = 28
 nats. E.g. K = 200, width 128: 1% of the predictions are clipped and make up 78% of the error, 0.0071; a floor of 1e-3
-gives 0.0022. The best linear belief's predictions are never clipped.
+gives 0.0022. The high-variance belief depends on it more: 3% clipped there, 0.026 and 0.0060. The best linear belief's
+predictions are never clipped.
 
     uv run python -m experiments.dice_prediction_error read             every K of the dice figure, all three widths
     uv run python -m experiments.dice_prediction_error read 1000 5000   only these K
@@ -32,6 +38,7 @@ trained for 300,000 steps. Writes results/dice_prediction_error/K-<K>-64000-sequ
 
 import argparse
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -49,6 +56,7 @@ from experiments.dice_long_runs import (
     DICE_COUNTS,
     LONG_RUN_STEPS,
     Batch,
+    DirectionSums,
     ReadoutSettings,
     batches_of,
     long_run,
@@ -69,6 +77,7 @@ SMALLEST_PROBABILITY = 1e-12  # predictions from linear beliefs are clipped here
 
 MODEL = "model"
 LINEARLY_READ_OUT_BELIEF = "linearly read-out belief"
+HIGH_VARIANCE_BELIEF = "high-variance belief"
 BEST_LINEAR_BELIEF = "best linear belief"
 INFINITE_DICE_RULE = "infinite-dice rule"
 UNIFORM_GUESSING = "uniform guessing"
@@ -76,6 +85,8 @@ WIDTHS_PART = "widths"
 ERROR = "KL"
 CLIPPED_SHARE = "share of predictions clipped"
 PROBE_R_SQUARED = "belief R² of the probe"
+HIGH_VARIANCE_PROBE_R_SQUARED = "belief R² of the high-variance probe"
+HIGH_VARIANCE_DIRECTIONS = "high-variance directions"
 
 
 def has_best_linear_belief(number_of_dice: int, width: int) -> bool:
@@ -141,15 +152,58 @@ def features_of(model: Transformer, batch: Batch, model_device: str) -> np.ndarr
     return activations(model, batch.inputs, READOUT_POSITIONS, model_device)
 
 
+def sums_along_directions(sums: ProbeSums, directions: np.ndarray) -> ProbeSums:
+    """The sums that the features' coordinates along the directions [feature, direction] would have given: with the
+    coordinates z = directionsᵀ x, Σ z = directionsᵀ Σ x, Σ z zᵀ = directionsᵀ (Σ x xᵀ) directions and
+    Σ z yᵀ = directionsᵀ Σ x yᵀ. E.g. the single direction (1, 0): the sums of the first feature alone."""
+    products_with_coordinates = einsum(sums.features_times_features, directions,
+                                       "feature other, other direction -> feature direction")
+    return ProbeSums(
+        number_of_samples=sums.number_of_samples,
+        sum_of_features=einsum(directions, sums.sum_of_features, "feature direction, feature -> direction"),
+        sum_of_beliefs=sums.sum_of_beliefs,
+        sum_of_squared_beliefs=sums.sum_of_squared_beliefs,
+        features_times_features=einsum(directions, products_with_coordinates,
+                                       "feature direction, feature other -> direction other"),
+        features_times_beliefs=directions.T @ sums.features_times_beliefs,
+    )
+
+
+def probe_along_directions(sums: ProbeSums, directions: np.ndarray) -> AffineMap:
+    """The affine probe fitted on the features' coordinates along the directions [feature, direction], written as a map
+    from the features themselves: coordinates @ weights = features @ (directions @ weights)."""
+    _, belief_mean, weights_of_coordinates = affine_map_from_sums(sums_along_directions(sums, directions))
+    feature_mean = sums.sum_of_features / sums.number_of_samples
+    return feature_mean, belief_mean, directions @ weights_of_coordinates
+
+
+@dataclass
+class ProbesOfModel:
+    """Both map the residual stream onto the belief."""
+    full: AffineMap
+    high_variance: AffineMap  # sees the residual stream only along its high-variance directions
+    number_of_directions: int
+
+
 def fitted_probes(models: dict[int, Transformer], rolls: np.ndarray, fitting_sequences: np.ndarray,
-                  number_of_dice: int, model_device: str) -> dict[int, AffineMap]:
-    """{width: the affine probe from that model's residual stream onto the belief}."""
+                  number_of_dice: int, model_device: str) -> dict[int, ProbesOfModel]:
+    """{width: the probes of that model}."""
+    device = sums_device_of(model_device)
     sums_of_widths = {width: ProbeSums.of_no_samples(width, number_of_dice) for width in models}
-    for batch in batches_of(rolls, fitting_sequences, number_of_dice, sums_device_of(model_device)):
+    direction_sums_of_widths = {width: DirectionSums(width, device) for width in models}
+    for batch in batches_of(rolls, fitting_sequences, number_of_dice, device):
         belief = batch.belief.cpu().numpy()
         for width, model in models.items():
-            add_to_sums(sums_of_widths[width], features_of(model, batch, model_device), belief)
-    return {width: affine_map_from_sums(sums) for width, sums in sums_of_widths.items()}
+            features = features_of(model, batch, model_device)
+            add_to_sums(sums_of_widths[width], features, belief)
+            direction_sums_of_widths[width].add(torch.as_tensor(features, device=device))
+    probes = {}
+    for width, sums in sums_of_widths.items():
+        directions = direction_sums_of_widths[width].components_used().cpu().numpy()
+        probes[width] = ProbesOfModel(full=affine_map_from_sums(sums),
+                                      high_variance=probe_along_directions(sums, directions),
+                                      number_of_directions=directions.shape[1])
+    return probes
 
 
 def reference_errors(rolls: np.ndarray, number_of_dice: int, device: str) -> dict[str, dict[str, float]]:
@@ -189,7 +243,8 @@ def prediction_errors(models: dict[int, Transformer], rolls: np.ndarray, number_
     errors_of_widths = {}
     test_sums_of_widths = {}
     for width in models:
-        errors_of_widths[width] = {MODEL: PredictionError(), LINEARLY_READ_OUT_BELIEF: PredictionError()}
+        errors_of_widths[width] = {MODEL: PredictionError(), LINEARLY_READ_OUT_BELIEF: PredictionError(),
+                                   HIGH_VARIANCE_BELIEF: PredictionError()}
         if has_best_linear_belief(number_of_dice, width):
             errors_of_widths[width][BEST_LINEAR_BELIEF] = PredictionError()
         test_sums_of_widths[width] = ProbeSums.of_no_samples(width, number_of_dice)
@@ -203,8 +258,10 @@ def prediction_errors(models: dict[int, Transformer], rolls: np.ndarray, number_
             log_prediction = model_log_predictions(model, rolls_of_batch, model_device)[:, READOUT_POSITIONS]
             errors[MODEL].add(exact, np.exp(log_prediction))
             features = features_of(model, batch, model_device)
-            belief_read = belief_read_by_probe(probes[width], features)
+            belief_read = belief_read_by_probe(probes[width].full, features)
             errors[LINEARLY_READ_OUT_BELIEF].add(exact, next_roll_of_belief(belief_read, dice))
+            high_variance_belief = belief_read_by_probe(probes[width].high_variance, features)
+            errors[HIGH_VARIANCE_BELIEF].add(exact, next_roll_of_belief(high_variance_belief, dice))
             add_to_sums(test_sums_of_widths[width], features, belief)
             if BEST_LINEAR_BELIEF in errors:
                 best_linear_belief = projected_belief(principal, width, batch.belief).cpu().numpy()
@@ -213,7 +270,10 @@ def prediction_errors(models: dict[int, Transformer], rolls: np.ndarray, number_
     results = {**reference_errors(rolls, number_of_dice, device), WIDTHS_PART: {}}
     for width, errors in errors_of_widths.items():
         results_of_width = {prediction: error.summary() for prediction, error in errors.items()}
-        results_of_width[PROBE_R_SQUARED] = r_squared_from_sums(probes[width], test_sums_of_widths[width])
+        test_sums = test_sums_of_widths[width]
+        results_of_width[PROBE_R_SQUARED] = r_squared_from_sums(probes[width].full, test_sums)
+        results_of_width[HIGH_VARIANCE_PROBE_R_SQUARED] = r_squared_from_sums(probes[width].high_variance, test_sums)
+        results_of_width[HIGH_VARIANCE_DIRECTIONS] = probes[width].number_of_directions
         results[WIDTHS_PART][width] = results_of_width
     return results
 
@@ -257,14 +317,17 @@ def formatted_share(error: dict[str, float] | None) -> str:
 
 
 def write_table() -> None:
-    columns = ["K", MODEL, LINEARLY_READ_OUT_BELIEF, BEST_LINEAR_BELIEF, INFINITE_DICE_RULE,
-               UNIFORM_GUESSING, "clipped: read-out belief", "clipped: best linear belief"]
+    columns = ["K", MODEL, LINEARLY_READ_OUT_BELIEF, HIGH_VARIANCE_BELIEF, HIGH_VARIANCE_DIRECTIONS,
+               BEST_LINEAR_BELIEF, INFINITE_DICE_RULE, UNIFORM_GUESSING, "clipped: read-out belief",
+               "clipped: high-variance belief", "clipped: best linear belief"]
     lines = [
         "# The prediction error of each way of representing the belief",
         "",
         "Mean KL(exact next-roll distribution of Bayes over the K dice ‖ prediction), in nats per roll, on the test"
         f" sequences of {ReadoutSettings().number_of_sequences} rolled with the training dice, input positions 8-63;"
-        " models trained for 300,000 steps. The best linear belief is the exact belief projected onto its top"
+        " models trained for 300,000 steps. The high-variance belief is read from the residual stream's top principal"
+        " components only, those that hold 95% of its variance (each position's mean removed, fitting sequences); their"
+        " number is in the next column. The best linear belief is the exact belief projected onto its top"
         " principal components, as many as the width; – where K - 1 <= width, because it is then exact (error 0)."
         f" Clipped: the share of predictions in which a face had less than {SMALLEST_PROBABILITY}. See"
         " experiments/dice_prediction_error.py.",
@@ -276,10 +339,20 @@ def write_table() -> None:
             results = json.loads(path_of(number_of_dice).read_text())
             errors = results[WIDTHS_PART][str(width)]
             best_linear_belief = errors.get(BEST_LINEAR_BELIEF)
-            rows.append([str(number_of_dice), formatted_error(errors[MODEL]),
-                         formatted_error(errors[LINEARLY_READ_OUT_BELIEF]), formatted_error(best_linear_belief),
-                         formatted_error(results[INFINITE_DICE_RULE]), formatted_error(results[UNIFORM_GUESSING]),
-                         formatted_share(errors[LINEARLY_READ_OUT_BELIEF]), formatted_share(best_linear_belief)])
+            row = [
+                str(number_of_dice),
+                formatted_error(errors[MODEL]),
+                formatted_error(errors[LINEARLY_READ_OUT_BELIEF]),
+                formatted_error(errors[HIGH_VARIANCE_BELIEF]),
+                str(errors[HIGH_VARIANCE_DIRECTIONS]),
+                formatted_error(best_linear_belief),
+                formatted_error(results[INFINITE_DICE_RULE]),
+                formatted_error(results[UNIFORM_GUESSING]),
+                formatted_share(errors[LINEARLY_READ_OUT_BELIEF]),
+                formatted_share(errors[HIGH_VARIANCE_BELIEF]),
+                formatted_share(best_linear_belief),
+            ]
+            rows.append(row)
         lines.extend(markdown_table(f"Width {width}", columns, rows))
     (DIRECTORY / "table.md").write_text("\n".join(lines))
     print("\n".join(lines))

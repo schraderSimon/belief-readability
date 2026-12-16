@@ -17,7 +17,13 @@
     "KL": 0.0007824854995440416,
     "share of predictions clipped": 4.603794642857142e-05
    },
-   "belief R² of the probe": 0.9078566974709513
+   "high-variance belief": {
+    "KL": 0.026712358152728256,
+    "share of predictions clipped": 0.02759207589285714
+   },
+   "belief R² of the probe": 0.9078566974709513,
+   "belief R² of the high-variance probe": 0.5226607076605583,
+   "high-variance directions": 24
   },
   "256": {
    "model": {
@@ -28,7 +34,13 @@
     "KL": 0.00044819308942098846,
     "share of predictions clipped": 0.0
    },
-   "belief R² of the probe": 0.9579952886159774
+   "high-variance belief": {
+    "KL": 0.028148994800633972,
+    "share of predictions clipped": 0.028943917410714292
+   },
+   "belief R² of the probe": 0.9579952886159774,
+   "belief R² of the high-variance probe": 0.5282774924227447,
+   "high-variance directions": 26
   },
   "512": {
    "model": {
@@ -39,7 +51,13 @@
     "KL": 0.0002530756501233606,
     "share of predictions clipped": 0.0
    },
-   "belief R² of the probe": 0.9803113884608468
+   "high-variance belief": {
+    "KL": 0.022991433128636697,
+    "share of predictions clipped": 0.023621651785714282
+   },
+   "belief R² of the probe": 0.9803113884608468,
+   "belief R² of the high-variance probe": 0.5405018749438366,
+   "high-variance directions": 27
   }
  }
 }

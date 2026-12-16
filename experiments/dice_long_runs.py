@@ -352,16 +352,25 @@ class DirectionSums:
         self.features_times_features += einsum(
             features, features, "sequence position feature, sequence position other -> feature other")
 
-    def directions_used(self) -> int:
-        """How many principal components hold 95% of the variance, after the mean at every position is removed:
+    def centred_products(self) -> torch.Tensor:
+        """[feature, feature], after the mean at every position is removed:
         Σ (x - mean of its position)(x - that mean)ᵀ = Σ x xᵀ - Σ over positions of (Σ x)(Σ x)ᵀ / sequences."""
         squares_of_sums = einsum(self.sum_of_features, self.sum_of_features,
                                  "position feature, position other -> feature other")
-        centred_products = self.features_times_features - squares_of_sums / self.number_of_sequences
-        eigenvalues = torch.linalg.eigvalsh(centred_products).cpu().numpy()
+        return self.features_times_features - squares_of_sums / self.number_of_sequences
+
+    def directions_used(self) -> int:
+        """How many principal components hold 95% of the variance."""
+        eigenvalues = torch.linalg.eigvalsh(self.centred_products()).cpu().numpy()
         largest_first = np.sort(eigenvalues)[::-1]
         cumulative_share = np.cumsum(largest_first) / largest_first.sum()
         return int(np.searchsorted(cumulative_share, VARIANCE_SHARE) + 1)
+
+    def components_used(self) -> torch.Tensor:
+        """These principal components [feature, component], orthonormal, the one with the largest variance first."""
+        _, components_smallest_first = torch.linalg.eigh(self.centred_products())
+        components = torch.flip(components_smallest_first, dims=[1])
+        return components[:, :self.directions_used()]
 
 
 def sums_of_fitting_sequences(features_of: FeaturesOf, rolls: np.ndarray, fitting_sequences: np.ndarray,

@@ -20,6 +20,9 @@ from experiments.dice_prediction_error import (
     BEST_LINEAR_BELIEF,
     CLIPPED_SHARE,
     ERROR,
+    HIGH_VARIANCE_BELIEF,
+    HIGH_VARIANCE_DIRECTIONS,
+    HIGH_VARIANCE_PROBE_R_SQUARED,
     INFINITE_DICE_RULE,
     LINEARLY_READ_OUT_BELIEF,
     MODEL,
@@ -76,6 +79,19 @@ def test_errors_against_all_sequences_at_once(monkeypatch):
         np.testing.assert_allclose(errors[LINEARLY_READ_OUT_BELIEF][ERROR], mean_kl(exact, belief_read @ dice),
                                    rtol=1e-5)
         np.testing.assert_allclose(errors[PROBE_R_SQUARED], held_out_r_squared(test_belief, belief_read), rtol=1e-5)
+
+        fitting_features = features[fitting_sequences]
+        deviations = fitting_features - fitting_features.mean(axis=0)  # each position's mean removed
+        deviations = rearrange(deviations, "sequence position feature -> (sequence position) feature")
+        _, singular_values, directions = np.linalg.svd(deviations, full_matrices=False)  # [direction, feature]
+        share_of_variance = np.cumsum(singular_values**2) / (singular_values**2).sum()
+        number_of_directions = int((share_of_variance < 0.95).sum()) + 1
+        assert errors[HIGH_VARIANCE_DIRECTIONS] == number_of_directions < width
+        coordinates = features @ directions[:number_of_directions].T
+        _, belief_read = least_squares_predictions(coordinates, belief, fitting_sequences, test_sequences, False)
+        np.testing.assert_allclose(errors[HIGH_VARIANCE_BELIEF][ERROR], mean_kl(exact, belief_read @ dice), rtol=1e-5)
+        np.testing.assert_allclose(errors[HIGH_VARIANCE_PROBE_R_SQUARED],
+                                   held_out_r_squared(test_belief, belief_read), rtol=1e-5)
 
     fitting_belief = rearrange(belief[fitting_sequences], "sequence position die -> (sequence position) die")
     mean = fitting_belief.mean(axis=0)
