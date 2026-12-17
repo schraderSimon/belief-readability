@@ -3,7 +3,8 @@
 
 Reads interleaving_figure_data.json (made by extract_figure_data.py): held-out R² of the per-position probe, final
 layer, rows = the process that speaks next, columns = the process whose belief is read.
-Usage: python interleaving_figure.py [output.png]
+Usage: python interleaving_figure.py [output.png] [data.json]
+The second argument draws other readouts in the same format, e.g. those of experiments/interleaving_from_position_16.py.
 """
 import json
 import sys
@@ -101,6 +102,8 @@ def draw(panels):
 
 if __name__ == "__main__":
     apply_style()
-    data = json.loads((Path(__file__).parent / "interleaving_figure_data.json").read_text())
+    data_of_the_paper = Path(__file__).parent / "interleaving_figure_data.json"
+    data_path = Path(sys.argv[2]) if len(sys.argv) > 2 else data_of_the_paper
+    data = json.loads(data_path.read_text())
     figure = draw(data["panels"])
     save(figure, sys.argv[1] if len(sys.argv) > 1 else "interleaving_figure.png")
