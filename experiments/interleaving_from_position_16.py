@@ -11,7 +11,8 @@ are read from position 16 on, with the same per-position probe, sequences and sp
     uv run python -m experiments.interleaving_from_position_16 table    both grids of every model and their difference
 
 Runs on the CPU. Writes results/geometric_null/per-position-from-position-16/<model>-lambda-<λ>.json, in the format of
-experiments/geometric_null.py, and there also table.md and interleaving_figure_data.json, which draws the figure:
+experiments/geometric_null.py, and there also table.md, interleaving_figure_data.json (the panels of the figure) and
+interleaving_figure_data_with_lambda_0.5.json (λ = 0.5 as a fifth grid in panel (b)). Either file draws the figure:
     uv run python figures/interleaving_figure.py <output.png> <that file>
 A grid that exists is not computed again.
 """
@@ -52,6 +53,7 @@ TRAINED_ON_BOTH = "trained-on-both"  # λ = 0 and λ = 0.1, announced by the fir
 TOLD_STRENGTH = 0.0  # what the model trained on both is told in panel (d)
 NULL_MODEL_STRENGTH = 0.1
 FIGURE_DATA = REPOSITORY / "figures" / "interleaving_figure_data.json"
+STRENGTH_OUTSIDE_THE_FIGURE = 0.5
 GENERATORS = ["X", "Y", "Z"]
 
 # The model of every panel of the figure, in the figure's order: (name, λ).
@@ -102,13 +104,19 @@ def write_table_and_figure_data() -> None:
         late_grid = mean_grid(LATE_READOUT, model_name, strength)
         lines += table_of_model(TITLE_OF_MODEL[model_name].format(strength), early_grid, late_grid)
         panel["grid"] = late_grid.tolist()
-    strength_outside_the_figure = 0.5
-    title = TITLE_OF_MODEL[TRAINED].format(strength_outside_the_figure) + " (not in the figure)"
-    lines += table_of_model(title, mean_grid(PAPER_READOUT, TRAINED, strength_outside_the_figure),
-                            mean_grid(LATE_READOUT, TRAINED, strength_outside_the_figure))
+    title = TITLE_OF_MODEL[TRAINED].format(STRENGTH_OUTSIDE_THE_FIGURE) + " (not in the figure)"
+    lines += table_of_model(title, mean_grid(PAPER_READOUT, TRAINED, STRENGTH_OUTSIDE_THE_FIGURE),
+                            mean_grid(LATE_READOUT, TRAINED, STRENGTH_OUTSIDE_THE_FIGURE))
     folder = DIRECTORY / LATE_READOUT.name
     (folder / "table.md").write_text("\n".join(lines))
     (folder / "interleaving_figure_data.json").write_text(json.dumps(figure_data, indent=1, ensure_ascii=False))
+    additional_panel = {"title": f"$\\lambda = {STRENGTH_OUTSIDE_THE_FIGURE:g}$",
+                        "model": f"trained, λ = {STRENGTH_OUTSIDE_THE_FIGURE:g}",
+                        "grid": mean_grid(LATE_READOUT, TRAINED, STRENGTH_OUTSIDE_THE_FIGURE).tolist()}
+    index_of_null_model = MODELS_OF_PANELS.index((COVARIANCE, NULL_MODEL_STRENGTH))
+    figure_data["panels"].insert(index_of_null_model, additional_panel)
+    path_with_additional_panel = folder / f"interleaving_figure_data_with_lambda_{STRENGTH_OUTSIDE_THE_FIGURE:g}.json"
+    path_with_additional_panel.write_text(json.dumps(figure_data, indent=1, ensure_ascii=False))
     print("\n".join(lines))
 
 

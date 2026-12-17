@@ -25,6 +25,14 @@ def cell_text_colour(value):
     return "white" if value < 0.6 else "black"
 
 
+def cell_text(value):
+    """Two decimals, without a minus sign in front of zero. E.g. 0.958 -> "0.96", -0.003 -> "0.00"."""
+    rounded = round(value, 2)
+    if rounded == 0:
+        rounded = 0.0
+    return f"{rounded:.2f}"
+
+
 def tag(ax, x, y, process):
     """A small coloured label X, Y or Z, in data coordinates of a grid."""
     ax.text(x, y, process.upper(), ha="center", va="center", fontsize=8,
@@ -32,9 +40,19 @@ def tag(ax, x, y, process):
 
 
 def draw(panels):
+    """panels: the grids of (b), any number of them, then (c) and (d). With five grids in (b) everything is a little
+    smaller, so that the figure keeps the text width."""
+    number_of_grids_in_b = len(panels) - 2
+    index_of_c = number_of_grids_in_b
+    index_of_d = number_of_grids_in_b + 1
+    is_crowded = number_of_grids_in_b > 4
     W, H = TEXT_WIDTH_IN, 2.40
-    side, y0 = 0.725, 0.42  # inches: side of one 3 x 3 grid, bottom of the grids
-    xs = [0.47 + i * (side + 0.06) for i in range(4)]
+    y0 = 0.42  # inches: bottom of the grids
+    side = 0.62 if is_crowded else 0.725  # inches: side of one 3 x 3 grid
+    number_size = 7 if is_crowded else 8
+    title_size = 9 if is_crowded else 10
+    letter_of_c_at = -2.05 if is_crowded else -1.6  # in cells; the title of (c) is wider than its grid
+    xs = [0.47 + i * (side + 0.06) for i in range(number_of_grids_in_b)]
     xs.append(xs[-1] + side + 0.55)  # c: null model
     xs.append(xs[-1] + side + 0.62)  # d: announced
     colourbar_x = xs[-1] + side + 0.08
@@ -76,22 +94,23 @@ def draw(panels):
         image = ax.imshow(grid, cmap=VIRIDIS, vmin=0, vmax=1)
         for r in range(3):
             for c in range(3):
-                ax.text(c, r, f"{grid[r, c]:.2f}", ha="center", va="center", fontsize=8, color=cell_text_colour(grid[r, c]))
+                ax.text(c, r, cell_text(grid[r, c]), ha="center", va="center", fontsize=number_size,
+                        color=cell_text_colour(grid[r, c]))
         ax.set_xticks([])
         ax.set_yticks([])
         for spine in ax.spines.values():
             spine.set_visible(False)
-        ax.text(1, -0.68, panel["title"], ha="center", va="bottom", fontsize=10)
+        ax.text(1, -0.68, panel["title"], ha="center", va="bottom", fontsize=title_size)
         for k, process in enumerate("xyz"):
             tag(ax, k, 2.95, process)
         ax.text(1, 3.4, "belief of", ha="center", va="top", fontsize=10)
-        if i in (0, 4, 5):
+        if i in (0, index_of_c, index_of_d):
             for k, process in enumerate("xyz"):
                 tag(ax, -0.95, k, process)
         if i == 0:
-            ax.text(-1.75, 1, "next to speak", ha="center", va="center", rotation=90, fontsize=10)
-    for i, letter in ((0, "b"), (4, "c"), (5, "d")):
-        axes[i].text(-2.3 if i == 0 else -1.6, -0.68, letter, ha="left", va="bottom", fontsize=11, fontweight="bold")
+            ax.text(-1.75, 1, "next to speak", ha="center", va="center", rotation=90, fontsize=title_size)
+    for i, letter, letter_at in ((0, "b", -2.3), (index_of_c, "c", letter_of_c_at), (index_of_d, "d", -1.6)):
+        axes[i].text(letter_at, -0.68, letter, ha="left", va="bottom", fontsize=11, fontweight="bold")
     colourbar_axes = fig.add_axes(inches(colourbar_x, y0, 0.09, side))
     colourbar = fig.colorbar(image, cax=colourbar_axes, ticks=[0, 0.5, 1])
     colourbar.ax.set_yticklabels(["0.0", "0.5", "1.0"])
