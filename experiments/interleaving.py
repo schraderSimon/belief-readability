@@ -92,7 +92,7 @@ from belief_readability.transformer import Transformer
 
 # 100k steps: λ = 0, 0.001, 0.01, 0.1 with rotary and learned positions (width 128), λ = 0 and 0.1 at widths 64 and 256,
 # the announced model, and one-layer models with λ = 0, 0.03, 0.1, 0.5. 300k steps: λ = 0.1 at several widths, λ = 0.03
-# and 0.05, and λ = 0.5 with 3 generators.
+# and 0.05, and λ = 0.5 and the announced model with 3 generators.
 SCHEDULES = {
     "big-run": Schedule(
         steps=100_000,
@@ -155,7 +155,7 @@ NULL_MODEL_CONDITION = Condition(number_of_generators=3, strength=0.1)  # the nu
 
 
 def conditions_of(schedule_name: str) -> list[Condition]:
-    """The models trained with a schedule: 29 for "big-run", 10 for "big-run-long"."""
+    """The models trained with a schedule: 29 for "big-run", 11 for "big-run-long"."""
     if schedule_name == "big-run-long":
         conditions = [Condition(3, 0.1, width) for width in [64, 128, 256]]
         conditions += [Condition(6, 0.1, width) for width in [128, 256]]
@@ -163,6 +163,7 @@ def conditions_of(schedule_name: str) -> list[Condition]:
             for strength in [0.03, 0.05]:
                 conditions.append(Condition(number_of_generators, strength))
         conditions.append(Condition(3, 0.5))
+        conditions.append(Condition(3, None))
         return conditions
     conditions = []
     for number_of_generators in [3, 6]:
