@@ -1,0 +1,67 @@
+{
+ "infinite-dice rule": {
+  "KL": 0.0048160293047411285,
+  "share of predictions clipped": 0.0
+ },
+ "uniform guessing": {
+  "KL": 0.08596377971681207,
+  "share of predictions clipped": 0.0
+ },
+ "widths": {
+  "128": {
+   "model": {
+    "KL": 6.387427252499197e-05,
+    "share of predictions clipped": 0.0
+   },
+   "linearly read-out belief": {
+    "KL": 0.007129890604974893,
+    "share of predictions clipped": 0.00991908482142857
+   },
+   "high-variance belief": {
+    "KL": 0.025469741823541638,
+    "share of predictions clipped": 0.029734933035714287
+   },
+   "best linear belief": {
+    "KL": 4.6566706791493546e-07,
+    "share of predictions clipped": 0.0
+   },
+   "belief R² of the probe": 0.6290622680900673,
+   "belief R² of the high-variance probe": 0.3149013166725626,
+   "high-variance directions": 33
+  },
+  "256": {
+   "model": {
+    "KL": 6.416599359251328e-05,
+    "share of predictions clipped": 0.0
+   },
+   "linearly read-out belief": {
+    "KL": 0.0019413242238236162,
+    "share of predictions clipped": 0.002495814732142857
+   },
+   "high-variance belief": {
+    "KL": 0.029371202747521398,
+    "share of predictions clipped": 0.033087332589285715
+   },
+   "belief R² of the probe": 0.780049957792945,
+   "belief R² of the high-variance probe": 0.367867286680998,
+   "high-variance directions": 43
+  },
+  "512": {
+   "model": {
+    "KL": 6.728339994355845e-05,
+    "share of predictions clipped": 0.0
+   },
+   "linearly read-out belief": {
+    "KL": 0.00046192682029400723,
+    "share of predictions clipped": 0.00011160714285714284
+   },
+   "high-variance belief": {
+    "KL": 0.027825470544175997,
+    "share of predictions clipped": 0.029404296875000003
+   },
+   "belief R² of the probe": 0.8792087114538166,
+   "belief R² of the high-variance probe": 0.39318786161760155,
+   "high-variance directions": 48
+  }
+ }
+}

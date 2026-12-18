@@ -1,0 +1,75 @@
+{
+ "infinite-dice rule": {
+  "KL": 0.0004003616779950274,
+  "share of predictions clipped": 0.0
+ },
+ "uniform guessing": {
+  "KL": 0.08151847977164707,
+  "share of predictions clipped": 0.0
+ },
+ "widths": {
+  "128": {
+   "model": {
+    "KL": 8.694311788439539e-05,
+    "share of predictions clipped": 0.0
+   },
+   "linearly read-out belief": {
+    "KL": 0.001359299919634248,
+    "share of predictions clipped": 0.001143973214285714
+   },
+   "high-variance belief": {
+    "KL": 0.0067291499373260365,
+    "share of predictions clipped": 0.005785435267857143
+   },
+   "best linear belief": {
+    "KL": 2.4421868851925006e-05,
+    "share of predictions clipped": 0.0
+   },
+   "belief R² of the probe": 0.28787141311588405,
+   "belief R² of the high-variance probe": 0.09531852131393104,
+   "high-variance directions": 16
+  },
+  "256": {
+   "model": {
+    "KL": 8.481056123969953e-05,
+    "share of predictions clipped": 0.0
+   },
+   "linearly read-out belief": {
+    "KL": 0.0003978624672873361,
+    "share of predictions clipped": 0.00019949776785714284
+   },
+   "high-variance belief": {
+    "KL": 0.005819941609085497,
+    "share of predictions clipped": 0.004691685267857143
+   },
+   "best linear belief": {
+    "KL": 4.549500470770433e-06,
+    "share of predictions clipped": 0.0
+   },
+   "belief R² of the probe": 0.40284266385092815,
+   "belief R² of the high-variance probe": 0.10935407803295971,
+   "high-variance directions": 20
+  },
+  "512": {
+   "model": {
+    "KL": 9.092843442867394e-05,
+    "share of predictions clipped": 0.0
+   },
+   "linearly read-out belief": {
+    "KL": 0.00020151093880302627,
+    "share of predictions clipped": 2.9296875e-05
+   },
+   "high-variance belief": {
+    "KL": 0.004867992866826843,
+    "share of predictions clipped": 0.003122209821428571
+   },
+   "best linear belief": {
+    "KL": 6.912917156355459e-07,
+    "share of predictions clipped": 0.0
+   },
+   "belief R² of the probe": 0.5177436391328998,
+   "belief R² of the high-variance probe": 0.11448220741655646,
+   "high-variance directions": 22
+  }
+ }
+}

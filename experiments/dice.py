@@ -11,8 +11,12 @@ Longer training and other seeds, with the same options for train and readout-ove
     uv run python -m experiments.dice readout-over-training K-5000 --steps 300000 --seed 1
 --steps trains for exactly that many steps, the last 10% of them the cooldown, without stopping early, and saves
 snapshots on the way. Batch b of seed s is drawn from seed 1,000,000 s + b, so different seeds never share a batch. The
-dice, the evaluation sequences and the readout sequences are the same for every seed. K = 2000 and 5000 are not in the
-list, because they are not in the dice figure.
+dice, the evaluation sequences and the readout sequences are the same for every seed.
+
+The dice figure and the dice tables show the models trained with --steps 300000 --seed 1 (every K at widths 128, 256
+and 512), read with 16000 sequences by experiments/dice_long_runs.py. `list`, `readout` and `readout --all` are for
+the earlier models (seed 0, stopped early, at most 100k steps), which are no longer shown; K = 2000 and 5000 were not
+among them.
 
 Readout: 2000 new sequences per process, input positions 8-63 (8 to 63 rolls seen).
     belief R²    one affine map for all positions (belief_readability/probes.py), fitted on 80% of the sequences; only
@@ -23,17 +27,16 @@ Readout: 2000 new sequences per process, input positions 8-63 (8 to 63 rolls see
 Read at step 0 ("untrained") and at the last step ("trained"). For K = ∞ there is no belief over finitely many dice, so
 only the directions are counted. Writes results/dice/<condition>.json.
 
-Readout over training: at every saved model, on the same sequences and positions, the belief R² of four probes (one map
-for all positions or one per position, onto the belief or onto the log belief) and the directions; and from the training
-evaluations the excess loss and
+Readout over training: at every saved model, on the same sequences and positions, the belief R² of two affine probes (one
+map for all positions, or one per position) and the directions; and from the training evaluations the excess loss and
     share of the gain    1 - (the model's excess loss) / (the infinite-dice rule's excess loss)
 The infinite-dice rule predicts as if there were infinitely many dice, (3 + c_j) / (18 + n). A model that has learned
 only the distribution of the dice, not the K dice themselves, has share 0; the exact prediction has share 1. Writes
 results/dice_over_training/<condition>-seed-<seed>.json.
 
 Null model: the same readout of the null model for K = 4, 10, 100, 1000, width 128. Writes results/null_model/dice.json:
-{K: [seed] {"belief R²", "directions"}}. With numbers of dice as arguments it reads those instead, with all four probes,
-and writes results/null_model/dice-<K>.json.
+{K: [seed] {"belief R²", "directions"}}. With numbers of dice as arguments it reads those instead, with both probes, and
+writes results/null_model/dice-<K>.json.
 """
 
 import argparse
@@ -101,6 +104,7 @@ SEED_OF_DICE_COUNT = {
     1000: 15, 2000: 16, 5000: 17,
 }
 DICE_COUNTS_OUTSIDE_THE_FIGURE = [2000, 5000]
+WIDTHS = [128, 256, 512]
 TRAINING_SEED = 1
 BATCH_SEEDS_PER_SEED = 1_000_000  # more than the steps of any schedule
 STOP_BELOW = 1e-4  # nats per roll of excess loss, measured every 1000 steps
@@ -116,7 +120,7 @@ NULL_MODEL_DICE_COUNTS = [4, 10, 100, 1000]
 @dataclass(frozen=True)
 class Condition:
     """One trained model. number_of_dice is K; INFINITELY_MANY for K = ∞. fixed_steps: train for exactly this many steps
-    (None: the schedule of the dice figure, which may stop early). seed: of the initialisation and the batches."""
+    (None: the schedule of the earlier models, which may stop early). seed: of the initialisation and the batches."""
     number_of_dice: int | None
     width: int = 128
     fixed_steps: int | None = None
@@ -163,7 +167,8 @@ def fixed_length_schedule(steps: int) -> Schedule:
 
 
 def all_conditions() -> list[Condition]:
-    """The 21 models of the dice figure: every K at width 128, and K = 100, 500, 1000 at widths 256 and 512."""
+    """The 21 earlier models (seed 0, stopped early): every K at width 128, and K = 100, 500, 1000 at widths 256
+    and 512. The models of the dice figure are experiments/dice_long_runs.long_runs()."""
     conditions = []
     for number_of_dice in SEED_OF_DICE_COUNT:
         if number_of_dice not in DICE_COUNTS_OUTSIDE_THE_FIGURE:
@@ -175,10 +180,14 @@ def all_conditions() -> list[Condition]:
 
 
 def condition_named(name: str) -> Condition:
-    """A model of the dice figure, or K-2000 or K-5000."""
-    conditions = all_conditions() + [Condition(number_of_dice) for number_of_dice in DICE_COUNTS_OUTSIDE_THE_FIGURE]
-    by_name = {condition.name: condition for condition in conditions}
-    return by_name[name]
+    """The model with this name, for every number of dice that has a seed and every width in WIDTHS.
+    E.g. "K-4", "K-5000-width-512", "continuous-width-256"."""
+    for number_of_dice in SEED_OF_DICE_COUNT:
+        for width in WIDTHS:
+            condition = Condition(number_of_dice, width)
+            if condition.name == name:
+                return condition
+    raise KeyError(name)
 
 
 def evaluation_rolls_of(number_of_dice: int | None) -> np.ndarray:
@@ -221,13 +230,18 @@ def task_of(condition: Condition) -> TrainingTask:
 
 class ReadoutData:
     """The readout sequences of a process. counts and belief are at READOUT_POSITIONS; belief, log_belief and kept (the
-    samples the belief probe uses [sequence, position]) are None for K = ∞."""
+    samples the belief probe uses [sequence, position]) are None for K = ∞.
 
-    def __init__(self, number_of_dice: int | None):
-        rolls = sample_rolls(number_of_dice, READOUT_SEQUENCES, [READOUT_SEED, SEED_OF_DICE_COUNT[number_of_dice]])
+    rolls [sequence, roll]: the sequences to read (None: 2000 new sequences rolled with the K dice). The belief is over
+    the K dice whatever die the rolls come from, so rolls of other dice give the belief of a learner who assumes that
+    the die is one of the K (experiments/unseen_dice.py)."""
+
+    def __init__(self, number_of_dice: int | None, rolls: np.ndarray | None = None):
+        if rolls is None:
+            rolls = sample_rolls(number_of_dice, READOUT_SEQUENCES, [READOUT_SEED, SEED_OF_DICE_COUNT[number_of_dice]])
         self.inputs = model_inputs(rolls)
         self.counts = counts_seen(rolls)[:, READOUT_POSITIONS]
-        self.fitting_sequences, self.test_sequences = split_sequences(READOUT_SEQUENCES)
+        self.fitting_sequences, self.test_sequences = split_sequences(len(rolls))
         self.log_belief = None
         self.belief = None
         self.kept = None
@@ -236,26 +250,21 @@ class ReadoutData:
             self.belief = np.exp(self.log_belief)
             self.kept = self.belief.max(axis=-1) <= LARGEST_BELIEF_READ
 
-    def belief_r_squared(self, features: np.ndarray, map_per_position: bool = False,
-                         through_log_belief: bool = False) -> float | None:
+    def belief_r_squared(self, features: np.ndarray, map_per_position: bool = False) -> float | None:
         """features [sequence, readout position, feature]. The default is the probe of the dice figure."""
         if self.belief is None:
             return None
-        log_belief = self.log_belief if through_log_belief else None
         return least_squares_probe_r_squared(features, self.belief, self.fitting_sequences, self.test_sequences,
-                                             map_per_position, self.kept, log_belief)
+                                             map_per_position, self.kept)
 
     def scores_of(self, residual_stream: np.ndarray) -> dict[str, float | int | None]:
         return {"belief R²": self.belief_r_squared(residual_stream), "directions": directions_used(residual_stream)}
 
     def scores_of_every_probe(self, residual_stream: np.ndarray) -> dict[str, float | int | None]:
-        """scores_of and the belief R² of the other three probes."""
+        """scores_of and the belief R² of the affine probe with a map per position."""
         return {
             **self.scores_of(residual_stream),
             "belief R², per position": self.belief_r_squared(residual_stream, map_per_position=True),
-            "belief R², log belief": self.belief_r_squared(residual_stream, through_log_belief=True),
-            "belief R², log belief, per position": self.belief_r_squared(residual_stream, map_per_position=True,
-                                                                         through_log_belief=True),
         }
 
 

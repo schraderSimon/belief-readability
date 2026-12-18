@@ -1,0 +1,28 @@
+{
+ "infinite-dice rule's excess loss": 0.033347550338242875,
+ "readout sequences": 64000,
+ "models": [
+  {
+   "step": 0,
+   "excess loss": 0.5451738335955651,
+   "share of the gain": -15.348242316628617,
+   "belief R²": 0.8231802081325537,
+   "belief R², per position": 0.8931632200309059,
+   "belief R², log belief": 0.8989835754861585,
+   "belief R², log belief, per position": 0.9776665231828772,
+   "belief R², fitting sequences": 0.8254429486495285,
+   "directions": 135
+  },
+  {
+   "step": 300000,
+   "excess loss": 6.4349466749804505e-06,
+   "share of the gain": 0.9998070339017495,
+   "belief R²": 0.9996208717523117,
+   "belief R², per position": 0.9997991184119817,
+   "belief R², log belief": 0.9931542754743512,
+   "belief R², log belief, per position": 0.9999734951177841,
+   "belief R², fitting sequences": 0.9996144232533445,
+   "directions": 5
+  }
+ ]
+}

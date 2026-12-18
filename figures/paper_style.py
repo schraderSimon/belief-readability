@@ -25,5 +25,7 @@ def apply_style() -> None:
     plt.rcParams.update(STYLE)
 
 
-def save(fig, path) -> None:
-    fig.savefig(path, bbox_inches="tight", pad_inches=0.01)
+def save(fig, path, margin_in: float = 0.01) -> None:
+    """margin_in: white border in inches. A y label with a superscript at the left edge needs 0.04: the tight box
+    does not count the superscript."""
+    fig.savefig(path, bbox_inches="tight", pad_inches=margin_in)

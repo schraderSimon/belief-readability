@@ -1,0 +1,51 @@
+{
+ "number of dice": 5000,
+ "readout sequences": 64000,
+ "seeds": {
+  "seed 0": {
+   "fitting sequences of training dice": 0.11100954519971806,
+   "fit and test on training dice": 0.10802845753149348,
+   "fitting sequences of unseen dice": 0.1204513332156828,
+   "fit and test on unseen dice": 0.119036488337108,
+   "fit on training dice, test on unseen dice": 0.11806903898542054,
+   "directions": 41,
+   "directions on unseen dice": 41
+  },
+  "seed 1": {
+   "fitting sequences of training dice": 0.10775398070581277,
+   "fit and test on training dice": 0.10489991397386189,
+   "fitting sequences of unseen dice": 0.1166841414304498,
+   "fit and test on unseen dice": 0.11534526196706074,
+   "fit on training dice, test on unseen dice": 0.11428447631128325,
+   "directions": 34,
+   "directions on unseen dice": 34
+  },
+  "seed 2": {
+   "fitting sequences of training dice": 0.10532782549454944,
+   "fit and test on training dice": 0.10287531649017867,
+   "fitting sequences of unseen dice": 0.1140820485091254,
+   "fit and test on unseen dice": 0.11292767681434446,
+   "fit on training dice, test on unseen dice": 0.11196087677369482,
+   "directions": 37,
+   "directions on unseen dice": 37
+  },
+  "seed 3": {
+   "fitting sequences of training dice": 0.10184314084742707,
+   "fit and test on training dice": 0.09894186560612406,
+   "fitting sequences of unseen dice": 0.11053676722677586,
+   "fit and test on unseen dice": 0.1091618881325993,
+   "fit on training dice, test on unseen dice": 0.10825322589897068,
+   "directions": 37,
+   "directions on unseen dice": 37
+  },
+  "seed 4": {
+   "fitting sequences of training dice": 0.1046499493392431,
+   "fit and test on training dice": 0.10161797651250604,
+   "fitting sequences of unseen dice": 0.11340185962107152,
+   "fit and test on unseen dice": 0.11197042318288264,
+   "fit on training dice, test on unseen dice": 0.11097348020246778,
+   "directions": 36,
+   "directions on unseen dice": 36
+  }
+ }
+}

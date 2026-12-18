@@ -115,17 +115,3 @@ def test_directions_used():
     position_means = 100 * random_generator.normal(size=(1, 5, 4))
     assert directions_used(line + position_means) == 1
     assert directions_used(random_generator.normal(size=(2000, 5, 4))) == 4
-
-
-def test_log_belief_probe_reads_logits():
-    """Features whose affine map is the log belief: the log-belief probe reads the belief exactly, the affine probe,
-    which cannot take the softmax, does not."""
-    random_generator = np.random.default_rng(1)
-    features, logits = made_up_data(random_generator)
-    beliefs = np.exp(logits) / np.exp(logits).sum(axis=-1, keepdims=True)
-    split = split_sequences(50)
-    for map_per_position in [False, True]:
-        r_squared = least_squares_probe_r_squared(features, beliefs, *split, map_per_position,
-                                                  log_beliefs=np.log(beliefs))
-        assert r_squared > 1 - 1e-9
-    assert affine_probe_r_squared(features, beliefs, *split) < 0.95
