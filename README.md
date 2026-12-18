@@ -17,6 +17,8 @@ to read the exact beliefs about these hidden states from the residual stream aft
 | `experiments/dice_linear_ceiling.py` | The best belief R² any affine probe on a residual stream of a given width could have on the dice. |
 | `experiments/dice_prediction_error.py` | How much worse than Bayes the next roll is predicted by the dice models, from the belief a probe reads out of them, and from the best linear belief of their width. |
 | `experiments/interleaving_from_position_16.py` | The interleaving figure's readouts without the early input positions, whose few histories appear among both the fitting and the test sequences. |
+| `experiments/interleaving_seeds.py` | The interleaving figure's panel (b) for six training seeds instead of one. |
+| `experiments/interleaving_seeds_overnight.py` | Six training seeds for λ = 0.5 and for the model trained on both λ = 0 and λ = 0.1, and the data of the three-row interleaving figure. |
 | `experiments/mess3.py` | The interleaving experiment with Mess3 processes. |
 | `experiments/agents.py` | A ring of four agents that read each other's outputs. |
 | `experiments/learned_attention` | Random networks in which only the attention weights are learned (exploratory). |
@@ -94,6 +96,8 @@ The figures are drawn from the saved readouts in `figures/readouts`, so they nee
 
     uv run python figures/interleaving_figure.py
     uv run python figures/interleaving_figure.py interleaving_figure_from_position_16.png figures/readouts/interleaving_from_position_16/interleaving_figure_data.json
+    uv run python figures/interleaving_seeds_figure.py interleaving_panel_b_six_seeds.png mean range
+    uv run python figures/interleaving_three_rows_figure.py interleaving_three_rows.png range
     uv run python figures/dice_figure.py
     uv run python figures/unseen_dice_loss_figure.py  # next-roll loss on dice outside the pool
     uv run python figures/dice_readout_size_figure.py # panel (a) of the dice figure with 64000 and with 16000 sequences
